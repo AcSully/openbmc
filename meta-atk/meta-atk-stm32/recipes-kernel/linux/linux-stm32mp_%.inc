@@ -25,7 +25,11 @@ SRC_URI += " \
 	file://${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/0008-arm64-defconfig-drop-the-redundant-_bak-copy.patch \
 	file://${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/0009-net-phy-motorcomm-reapply-YT8531-clock-output-config.patch \
 	file://${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/0010-spi-sram-cleanup.patch \
+	file://${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/trace-enable.config \
     "
+
+# trace-enable.service needs event tracing to provide /sys/kernel/debug/tracing/set_event.
+KERNEL_CONFIG_FRAGMENTS:append:atk-stm32mp257d = " ${UNPACKDIR}/${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/trace-enable.config"
 
 # ------------------------------------------------
 # Generate Kernel Makefile for usage of EXTERNAL DT with cubemx devicetree
