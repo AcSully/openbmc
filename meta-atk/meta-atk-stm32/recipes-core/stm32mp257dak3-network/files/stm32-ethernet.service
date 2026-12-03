@@ -1,0 +1,14 @@
+[Unit]
+Description=Load STM32 Ethernet driver before network sockets
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Before=network-pre.target sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=@SBINDIR@/modprobe dwmac-stm32
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

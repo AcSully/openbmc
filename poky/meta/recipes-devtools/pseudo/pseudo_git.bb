@@ -3,6 +3,7 @@ require pseudo.inc
 SRC_URI = "git://git.yoctoproject.org/pseudo;branch=master;protocol=https \
            file://0001-configure-Prune-PIE-flags.patch \
            file://glibc238.patch \
+           file://0001-pseudo-handle-openat2-syscall.patch \
            file://fallback-passwd \
            file://fallback-group \
            "

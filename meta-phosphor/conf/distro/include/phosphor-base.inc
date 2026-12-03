@@ -122,6 +122,7 @@ include conf/distro/include/openbmc-phosphor/${MACHINE}.inc
 IMAGE_CLASSES:append = " image_types_phosphor phosphor-rootfs-postcommands"
 IMAGE_CLASSES:append:npcm7xx = " image_types_phosphor_nuvoton"
 IMAGE_CLASSES:append:npcm8xx = " image_types_phosphor_nuvoton_npcm8xx"
+IMAGE_CLASSES:append:stm32mpcommon = " image_types_phosphor_st"
 
 IMAGE_INSTALL:append = " dbus-broker libnss-systemd"
 

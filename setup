@@ -54,7 +54,11 @@ machine() {
         tmpl=${cfg%/machine/*.conf}
         vendor=${cfg%%/*}
         vendor=${vendor##meta-}
-        vendor=${vendor%%-openbmc}
+        if [ "${vendor}" = "atk" ]; then
+            vendor=atk-stm32
+        else
+            vendor=${vendor%%-openbmc}
+        fi
 
         if [ "$tmpl" = "poky/meta/conf" ]; then
             # This is a QEMU machine, use phosphor defaults.
@@ -72,14 +76,18 @@ machine() {
         # If a target is specified, then check for a match,
         # otherwise just list what we've discovered
         if [ -n "$target" ]; then
-            if [ "${name}" = "${target}" ]; then
-                echo "Machine ${target} found in ${tmpl%/conf}"
+            machine_target=${name}
+            if [ "${vendor}" = "atk-stm32" ] && [ "${name}" = "atk-stm32mp257d" ] && [ "${target}" = "atk-stm32" ]; then
+                machine_target=${name}
+            fi
+            if [ "${name}" = "${target}" ] || { [ "${vendor}" = "atk-stm32" ] && [ "${name}" = "atk-stm32mp257d" ] && [ "${target}" = "atk-stm32" ]; }; then
+                echo "Machine ${target} (${machine_target}) found in ${tmpl%/conf}"
                 mkdir -p "${build_dir}"
                 TEMPLATECONF="${tmpl}/templates/default" source \
                         ./oe-init-build-env "${build_dir}"
 
                 if [ "$(cat conf/templateconf.cfg)" = "${tmpl}/templates/default" ]; then
-                    sed "s/^\(MACHINE\s*[?:]*\s*=\s*\).*$/\1\"${target}\"/" \
+                    sed "s/^\(MACHINE\s*[?:]*\s*=\s*\).*$/\1\"${machine_target}\"/" \
                         -i conf/local.conf
                 fi
                 return

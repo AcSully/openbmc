@@ -1,0 +1,11 @@
+# Board-specific management address. This file takes precedence over 00-bmc-eth1.network.
+[Match]
+Name=eth1
+
+[Network]
+DHCP=no
+Address=192.168.156.153/23
+Gateway=192.168.157.1
+DNS=223.5.5.5
+DNS=1.1.1.1
+NTP=ntp.aliyun.com

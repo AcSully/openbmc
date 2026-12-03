@@ -1,0 +1,873 @@
+From 53deea7da81f59c13ebe3d302586f9d6735478a9 Mon Sep 17 00:00:00 2001
+From: Sully <sully.niu@outlook.com>
+Date: Wed, 16 Sep 2026 10:27:33 +0800
+Subject: [PATCH 2/3] support ATK STM32MP257 board
+
+Upstream-Status: Inappropriate [downstream]
+
+---
+ board/st/stm32mp2/stm32mp2.c         |  41 ++++
+ configs/stm32mp25_defconfig          |   1 +
+ drivers/net/phy/Kconfig              |  10 +
+ drivers/net/phy/phy.c                | 138 +++++++++++++
+ drivers/video/Kconfig                |  18 ++
+ drivers/video/Makefile               |   2 +
+ drivers/video/panel-alientek-mipi.c  | 290 +++++++++++++++++++++++++++
+ drivers/video/panel-w280bf036i-dsi.c | 261 ++++++++++++++++++++++++
+ 8 files changed, 761 insertions(+)
+ create mode 100755 drivers/video/panel-alientek-mipi.c
+ create mode 100755 drivers/video/panel-w280bf036i-dsi.c
+
+diff --git a/board/st/stm32mp2/stm32mp2.c b/board/st/stm32mp2/stm32mp2.c
+index fdffb041..03f25773 100644
+--- a/board/st/stm32mp2/stm32mp2.c
++++ b/board/st/stm32mp2/stm32mp2.c
+@@ -743,6 +743,41 @@ static int fixup_stm32mp2xx_disco_panel(void *blob)
+ 	return 0;
+ }
+ 
++#if IS_ENABLED(CONFIG_VIDEO_LCD_ALIENTEK_MIPI)
++/*
++ * The ALIENTEK MIPI panels are described by the Linux DT through a /dsi_lcd_id
++ * node whose "dsi_select_id" property tells the kernel which timing set to
++ * use. That node only exists in the kernel DT of boards actually fitted with
++ * such a panel, so this is a no-op on every other board.
++ */
++#define ATK_DSI_LCD_ID_DEFAULT	2	/* 5.5" 720x1280 @ 61 MHz */
++
++static int fixup_atk_dsi_lcd(void *blob)
++{
++	const char *env_id = env_get("dsi_lcd_id");
++	u32 dsi_id = ATK_DSI_LCD_ID_DEFAULT;
++	int nodeoff;
++
++	nodeoff = fdt_path_offset(blob, "/dsi_lcd_id");
++	if (nodeoff < 0) {
++		debug("%s: no /dsi_lcd_id node in the kernel DT\n", __func__);
++		return 0;
++	}
++
++	if (env_id) {
++		u32 id = dectoul(env_id, NULL);
++
++		if (id && id < 10)
++			dsi_id = id;
++		else
++			log_warning("%s: ignoring invalid dsi_lcd_id=%s\n",
++				    __func__, env_id);
++	}
++
++	return fdt_setprop_u32(blob, nodeoff, "dsi_select_id", dsi_id);
++}
++#endif
++
+ int ft_board_setup(void *blob, struct bd_info *bd)
+ {
+ 	int ret;
+@@ -764,6 +799,12 @@ int ft_board_setup(void *blob, struct bd_info *bd)
+ 			log_err("Error during panel fixup ! (%d)\n", ret);
+ 	}
+ 
++#if IS_ENABLED(CONFIG_VIDEO_LCD_ALIENTEK_MIPI)
++	ret = fixup_atk_dsi_lcd(blob);
++	if (ret)
++		log_err("Error during DSI panel fixup ! (%d)\n", ret);
++#endif
++
+ 	return 0;
+ }
+ 
+diff --git a/configs/stm32mp25_defconfig b/configs/stm32mp25_defconfig
+index 0c8359a9..9aa16027 100644
+--- a/configs/stm32mp25_defconfig
++++ b/configs/stm32mp25_defconfig
+@@ -195,3 +195,4 @@ CONFIG_FWU_MULTI_BANK_UPDATE=y
+ CONFIG_FWU_MDATA_V2=y
+ # CONFIG_TOOLS_MKEFICAPSULE is not set
+ # CONFIG_TOOLS_MKFWUMDATA is not set
++CONFIG_VIDEO_LCD_ALIENTEK_MIPI=y
+diff --git a/drivers/net/phy/Kconfig b/drivers/net/phy/Kconfig
+index 0c3c39a5..5dc239ef 100644
+--- a/drivers/net/phy/Kconfig
++++ b/drivers/net/phy/Kconfig
+@@ -226,6 +226,16 @@ config PHY_MOTORCOMM
+ 	  Enables support for Motorcomm network PHYs.
+ 	  Currently supports the YT8531 Gigabit Ethernet PHYs.
+ 
++config PHY_YT8531_ALIENTEK_INIT
++	bool "ALIENTEK YT8531 clock/LED/RGMII delay bring-up"
++	depends on PHY
++	help
++	  Board specific initialisation for the Motorcomm YT8531 PHY as wired
++	  on the ALIENTEK STM32MP25 boards: select the 125 MHz output clock,
++	  configure the LED behaviour and apply the RGMII delays.
++	  This is applied by genphy_update_link() whenever a YT8531 is found,
++	  so it should only be enabled on boards that need it.
++
+ config PHY_MSCC
+ 	bool "Microsemi Corp Ethernet PHYs support"
+ 
+diff --git a/drivers/net/phy/phy.c b/drivers/net/phy/phy.c
+index ae21acb0..5c8d07f5 100644
+--- a/drivers/net/phy/phy.c
++++ b/drivers/net/phy/phy.c
+@@ -214,6 +214,131 @@ int genphy_config_aneg(struct phy_device *phydev)
+ 	return result;
+ }
+ 
++#if IS_ENABLED(CONFIG_PHY_YT8531_ALIENTEK_INIT)
++/*
++ * The Motorcomm YT8531 PHY as wired on the ALIENTEK STM32MP25 boards needs a
++ * 125 MHz output clock, a specific LED behaviour and RGMII delays programmed
++ * through its extended register space. Those boards describe the PHY with a
++ * generic binding, so the setup is done here, keyed off the PHY ID, instead
++ * of by a dedicated PHY driver.
++ */
++#define YT8531_REG_DEBUG_ADDR_OFFSET	0x1e
++#define YT8531_REG_DEBUG_DATA		0x1f
++
++#define YT8531_EXTREG_CLK		0xa012
++#define YT8531_EXTREG_CLK_125M		0xd0
++#define YT8531_EXTREG_RGMII_DELAY	0xa001
++#define YT8531_EXTREG_RGMII_TX_DELAY	0xa003
++#define YT8531_EXTREG_LED_YELLOW	0xa00e
++#define YT8531_EXTREG_LED_GREEN		0xa00d
++
++/* the extended register write needs to settle, so bound the retries */
++#define YT8531_XTAL_RETRY		5
++
++static int yt8531_rd_ext(struct phy_device *phydev, u32 regnum)
++{
++	int ret;
++
++	ret = phy_write(phydev, MDIO_DEVAD_NONE, YT8531_REG_DEBUG_ADDR_OFFSET,
++			regnum);
++	if (ret < 0)
++		return ret;
++
++	return phy_read(phydev, MDIO_DEVAD_NONE, YT8531_REG_DEBUG_DATA);
++}
++
++static int yt8531_wr_ext(struct phy_device *phydev, u32 regnum, u16 val)
++{
++	int ret;
++
++	ret = phy_write(phydev, MDIO_DEVAD_NONE, YT8531_REG_DEBUG_ADDR_OFFSET,
++			regnum);
++	if (ret < 0)
++		return ret;
++
++	return phy_write(phydev, MDIO_DEVAD_NONE, YT8531_REG_DEBUG_DATA, val);
++}
++
++static int yt8531_xtal_init(struct phy_device *phydev)
++{
++	int val = 0, ret, retry;
++
++	mdelay(50);
++
++	for (retry = 0; retry < YT8531_XTAL_RETRY; retry++) {
++		ret = yt8531_wr_ext(phydev, YT8531_EXTREG_CLK, 0x88);
++		if (ret < 0)
++			return ret;
++
++		mdelay(100);
++
++		val = yt8531_rd_ext(phydev, YT8531_EXTREG_CLK);
++		if (val < 0)
++			return val;
++
++		mdelay(20);
++
++		if (val == 0x88)
++			break;
++	}
++
++	if (retry == YT8531_XTAL_RETRY) {
++		pr_err("YT8531: reg 0x%x never latched 0x88 (read 0x%x)\n",
++		       YT8531_EXTREG_CLK, val);
++		return -ETIMEDOUT;
++	}
++
++	return yt8531_wr_ext(phydev, YT8531_EXTREG_CLK, YT8531_EXTREG_CLK_125M);
++}
++
++static int yt8531_led_init(struct phy_device *phydev)
++{
++	int ret;
++
++	/* yellow led blink */
++	ret = yt8531_wr_ext(phydev, YT8531_EXTREG_LED_YELLOW, 0x2600);
++	if (ret < 0)
++		return ret;
++
++	/* 10/100M/1000M green led always light */
++	return yt8531_wr_ext(phydev, YT8531_EXTREG_LED_GREEN, 0x70);
++}
++
++static int yt8531_delay_init(struct phy_device *phydev)
++{
++	int ret;
++
++	/* TXC/RXC: 2ns delays */
++	ret = yt8531_wr_ext(phydev, YT8531_EXTREG_RGMII_DELAY, 0x8100);
++	if (ret < 0)
++		return ret;
++
++	/* RGMII TX_CLK delay: 300ps */
++	return yt8531_wr_ext(phydev, YT8531_EXTREG_RGMII_TX_DELAY, 0x0002);
++}
++
++static int yt8531_alientek_init(struct phy_device *phydev)
++{
++	int ret;
++
++	ret = yt8531_xtal_init(phydev);
++	if (ret < 0) {
++		pr_err("YT8531: 125MHz clock setup failed: %d\n", ret);
++		return ret;
++	}
++
++	ret = yt8531_led_init(phydev);
++	if (ret < 0)
++		pr_warn("YT8531: LED setup failed: %d\n", ret);
++
++	ret = yt8531_delay_init(phydev);
++	if (ret < 0)
++		pr_warn("YT8531: RGMII delay setup failed: %d\n", ret);
++
++	return 0;
++}
++#endif /* CONFIG_PHY_YT8531_ALIENTEK_INIT */
++
+ /**
+  * genphy_update_link - update link status in @phydev
+  * @phydev: target phy_device struct
+@@ -226,6 +351,19 @@ int genphy_update_link(struct phy_device *phydev)
+ {
+ 	unsigned int mii_reg;
+ 
++#if IS_ENABLED(CONFIG_PHY_YT8531_ALIENTEK_INIT)
++	unsigned int phyid1, phyid2;
++	int ret;
++
++	phyid1 = phy_read(phydev, MDIO_DEVAD_NONE, MII_PHYSID1);
++	phyid2 = phy_read(phydev, MDIO_DEVAD_NONE, MII_PHYSID2);
++	if (phyid1 == 0x4f51 && phyid2 == 0xe91b) {	/* YT8531 */
++		ret = yt8531_alientek_init(phydev);
++		if (ret)
++			return ret;
++	}
++#endif
++
+ 	/*
+ 	 * Wait if the link is up, and autonegotiation is in progress
+ 	 * (ie - we're capable and it's not done)
+diff --git a/drivers/video/Kconfig b/drivers/video/Kconfig
+index d92d5be8..cc99ad34 100644
+--- a/drivers/video/Kconfig
++++ b/drivers/video/Kconfig
+@@ -547,6 +547,24 @@ config VIDEO_LCD_RENESAS_R69328
+ 	  IPS-LCD module with Renesas R69328 IC. The panel has a 720x1280
+ 	  resolution and uses 24 bit RGB per pixel.
+ 
++config VIDEO_LCD_ALIENTEK_MIPI
++	bool "ALIENTEK MIPI DSI LCD panel support"
++	depends on PANEL && BACKLIGHT
++	select VIDEO_MIPI_DSI
++	help
++	  Say Y here if you want to enable support for the ALIENTEK MIPI
++	  DSI panel used on STM32MP2 boards.
++	  This also enables the fixup that passes the panel selection from
++	  U-Boot to the Linux kernel DT.
++
++config VIDEO_LCD_W280BF036I_DSI
++	bool "W280BF036I 1-lane MIPI DSI LCD panel support"
++	depends on PANEL && BACKLIGHT
++	select VIDEO_MIPI_DSI
++	help
++	  Say Y here if you want to enable support for the W280BF036I
++	  1-lane MIPI DSI panel used on STM32MP2 boards.
++
+ config VIDEO_LCD_ROCKTECH_HX8394
+ 	bool "ROCKTECH HX8394 DSI LCD panel support"
+ 	depends on VIDEO
+diff --git a/drivers/video/Makefile b/drivers/video/Makefile
+index cd61293d..d33d14ab 100644
+--- a/drivers/video/Makefile
++++ b/drivers/video/Makefile
+@@ -77,6 +77,8 @@ obj-$(CONFIG_VIDEO_SIMPLE) += simplefb.o
+ obj-$(CONFIG_VIDEO_VESA) += vesa.o
+ obj-$(CONFIG_VIDEO_SEPS525) += seps525.o
+ obj-$(CONFIG_VIDEO_ZYNQMP_DPSUB) += zynqmp/
++obj-$(CONFIG_VIDEO_LCD_ALIENTEK_MIPI) += panel-alientek-mipi.o
++obj-$(CONFIG_VIDEO_LCD_W280BF036I_DSI) += panel-w280bf036i-dsi.o
+ 
+ obj-y += bridge/
+ obj-y += sunxi/
+diff --git a/drivers/video/panel-alientek-mipi.c b/drivers/video/panel-alientek-mipi.c
+new file mode 100755
+index 00000000..489cced5
+--- /dev/null
++++ b/drivers/video/panel-alientek-mipi.c
+@@ -0,0 +1,290 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ *	Copyright (C) 2024 ALIENTEK - All Rights Reserved
++ *  ALIENTEK MIPI LCD : 5.5 inch 720x1280, 1080x1920 and 10.1 inch 800x1280
++ *  Alientek MIPI LCD : 5.5 inch use IC HX839X and 10.1 inch use IC ili9881
++ */
++
++#include <common.h>
++#include <backlight.h>
++#include <dm.h>
++#include <mipi_dsi.h>
++#include <panel.h>
++#include <asm/gpio.h>
++#include <dm/device_compat.h>
++#include <linux/delay.h>
++#include <power/regulator.h>
++
++/* User Define command set */
++#define UD_SETADDRESSMODE	0x36 /* Set address mode */
++#define UD_SETSEQUENCE		0xB0 /* Set sequence */
++#define UD_SETPOWER			0xB1 /* Set power */
++#define UD_SETDISP			0xB2 /* Set display related register */
++#define UD_SETCYC			0xB4 /* Set display waveform cycles */
++#define UD_SETVCOM			0xB6 /* Set VCOM voltage */
++#define UD_SETTE			0xB7 /* Set internal TE function */
++#define UD_SETSENSOR		0xB8 /* Set temperature sensor */
++#define UD_SETEXTC			0xB9 /* Set extension command */
++#define UD_SETMIPI			0xBA /* Set MIPI control */
++#define UD_SETOTP			0xBB /* Set OTP */
++#define UD_SETREGBANK		0xBD /* Set register bank */
++#define UD_SETDGCLUT		0xC1 /* Set DGC LUT */
++#define UD_SETID			0xC3 /* Set ID */
++#define UD_SETDDB			0xC4 /* Set DDB */
++#define UD_SETCABC			0xC9 /* Set CABC control */
++#define UD_SETCABCGAIN		0xCA
++#define UD_SETPANEL			0xCC
++#define UD_SETOFFSET		0xD2
++#define UD_SETGIP0			0xD3 /* Set GIP Option0 */
++#define UD_SETGIP1			0xD5 /* Set GIP Option1 */
++#define UD_SETGIP2			0xD6 /* Set GIP Option2 */
++#define UD_SETGIP3			0xD8 /* Set GIP Option2 */
++#define UD_SETGPO			0xD9
++#define UD_SETSCALING		0xDD
++#define UD_SETIDLE			0xDF
++#define UD_SETGAMMA			0xE0 /* Set gamma curve related setting */
++#define UD_SETCHEMODE_DYN	0xE4
++#define UD_SETCHE			0xE5
++#define UD_SETCESEL			0xE6 /* Enable color enhance */
++#define UD_SET_SP_CMD		0xE9
++#define UD_SETREADINDEX		0xFE /* Set SPI Read Index */
++#define UD_GETSPIREAD		0xFF /* SPI Read Command Data */
++
++struct alientek_panel_priv {
++	struct udevice *reg;
++	struct udevice *backlight;
++	struct gpio_desc reset;
++};
++
++#if 0
++static const struct drm_display_mode atk_mipi_dsi_5x5_720x1280_mode = {
++	//ALIENTEK MIPI LCD 720x1280	
++	.clock 			= 61000,				/* LCD 像素时钟 */
++	.hdisplay 		= 720,					/* LCD X轴像素个数 */
++	.hsync_start 	= 720 + 50,				/* LCD X轴+hfp像素个数 */
++	.hsync_end 		= 720 + 50 + 8,			/* LCD X轴+hfp+hspw像素个数 */
++	.htotal 		= 720 + 50 + 8 + 52,	/* LCD X轴+hfp+hspw+hbp像素个数 */
++	.vdisplay 		= 1280,					/* LCD Y轴像素个数 */
++	.vsync_start 	= 1280 + 16,			/* LCD Y轴+vfp像素个数 */
++	.vsync_end 		= 1280 + 16 + 6,		/* LCD Y轴+vfp+vspw像素个数 */
++	.vtotal 		= 1280 + 16 + 6 + 15,	/* LCD Y轴+vfp+vspw+vbp像素个数 */
++	.flags 			= DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC,
++};
++#endif
++
++static const struct display_timing atk_mipi_dsi_5x5_720x1280_timing = {
++    .pixelclock.typ   = 61000000,   /* 61 MHz */
++    .hactive.typ      = 720,
++    .hfront_porch.typ = 50,
++    .hsync_len.typ    = 8,
++    .hback_porch.typ  = 52,
++    .vactive.typ      = 1280,
++    .vfront_porch.typ = 16,
++    .vsync_len.typ    = 6,
++    .vback_porch.typ  = 15,
++};
++
++static void hx839x_dcs_write_buf(struct udevice *dev, const void *data,
++				  size_t len)
++{
++	struct mipi_dsi_panel_plat *plat = dev_get_plat(dev);
++	struct mipi_dsi_device *device = plat->device;
++	int ret;
++
++	ret = mipi_dsi_dcs_write_buffer(device, data, len);
++	if (ret < 0)
++		dev_err(dev, "MIPI DSI DCS write buffer failed: %d\n", ret);
++}
++
++#define dcs_write_seq(ctx, seq...)				\
++({								\
++	static const u8 d[] = { seq };				\
++								\
++	hx839x_dcs_write_buf(ctx, d, ARRAY_SIZE(d));		\
++})
++
++static void hx839x_init_sequence_720p(struct udevice *dev)
++{
++	u8 mipi_data[] = {UD_SETMIPI, 0x60, 0x03, 0x68, 0x6B, 0xB2, 0xC0};
++
++	dcs_write_seq(dev, UD_SETADDRESSMODE, 0x01);
++
++	dcs_write_seq(dev, UD_SETEXTC, 0xFF, 0x83, 0x94);
++
++	/* SETMIPI */
++	//mipi_data[1] = 0x60 | (dsi->lanes - 1);
++	mipi_data[1] = 0x60 | (4 - 1);
++	hx839x_dcs_write_buf(dev, mipi_data, ARRAY_SIZE(mipi_data));
++
++	dcs_write_seq(dev, UD_SETPOWER, 0x48, 0x12, 0x72, 0x09, 0x32, 0x54,
++		      0x71, 0x71, 0x57, 0x47);
++
++	dcs_write_seq(dev, UD_SETDISP, 0x00, 0x80, 0x64, 0x0C, 0x0D, 0x2F);
++
++	dcs_write_seq(dev, UD_SETCYC, 0x73, 0x74, 0x73, 0x74, 0x73, 0x74, 0x01,
++		      0x0C, 0x86, 0x75, 0x00, 0x3F, 0x73, 0x74, 0x73, 0x74,
++		      0x73, 0x74, 0x01, 0x0C, 0x86);
++
++	dcs_write_seq(dev, UD_SETGIP0, 0x00, 0x00, 0x07, 0x07, 0x40, 0x07, 0x0C,
++		      0x00, 0x08, 0x10, 0x08, 0x00, 0x08, 0x54, 0x15, 0x0A,
++		      0x05, 0x0A, 0x02, 0x15, 0x06, 0x05, 0x06, 0x47, 0x44,
++		      0x0A, 0x0A, 0x4B, 0x10, 0x07, 0x07, 0x0C, 0x40);
++
++	dcs_write_seq(dev, UD_SETGIP1, 0x1C, 0x1C, 0x1D, 0x1D, 0x00, 0x01, 0x02,
++		      0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
++		      0x24, 0x25, 0x18, 0x18, 0x26, 0x27, 0x18, 0x18, 0x18,
++		      0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18,
++		      0x18, 0x18, 0x18, 0x18, 0x20, 0x21, 0x18, 0x18, 0x18,
++		      0x18);
++
++	dcs_write_seq(dev, UD_SETGIP2, 0x1C, 0x1C, 0x1D, 0x1D, 0x07, 0x06, 0x05,
++		      0x04, 0x03, 0x02, 0x01, 0x00, 0x0B, 0x0A, 0x09, 0x08,
++		      0x21, 0x20, 0x18, 0x18, 0x27, 0x26, 0x18, 0x18, 0x18,
++		      0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18,
++		      0x18, 0x18, 0x18, 0x18, 0x25, 0x24, 0x18, 0x18, 0x18,
++		      0x18);
++
++	dcs_write_seq(dev, UD_SETVCOM, 0x6E, 0x6E);
++
++	dcs_write_seq(dev, UD_SETGAMMA, 0x00, 0x0A, 0x15, 0x1B, 0x1E, 0x21,
++		      0x24, 0x22, 0x47, 0x56, 0x65, 0x66, 0x6E, 0x82, 0x88,
++		      0x8B, 0x9A, 0x9D, 0x98, 0xA8, 0xB9, 0x5D, 0x5C, 0x61,
++		      0x66, 0x6A, 0x6F, 0x7F, 0x7F, 0x00, 0x0A, 0x15, 0x1B,
++		      0x1E, 0x21, 0x24, 0x22, 0x47, 0x56, 0x65, 0x65, 0x6E,
++		      0x81, 0x87, 0x8B, 0x98, 0x9D, 0x99, 0xA8, 0xBA, 0x5D,
++		      0x5D, 0x62, 0x67, 0x6B, 0x72, 0x7F, 0x7F);
++	dcs_write_seq(dev, 0xC0, 0x1F, 0x31);
++	dcs_write_seq(dev, UD_SETPANEL, 0x03);
++	dcs_write_seq(dev, 0xD4, 0x02);
++	dcs_write_seq(dev, UD_SETREGBANK, 0x02);
++	dcs_write_seq(dev, 0xD8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
++		      0xFF, 0xFF, 0xFF, 0xFF);
++	dcs_write_seq(dev, UD_SETREGBANK, 0x00);
++	dcs_write_seq(dev, UD_SETREGBANK, 0x01);
++	dcs_write_seq(dev, UD_SETPOWER, 0x00);
++	dcs_write_seq(dev, UD_SETREGBANK, 0x00);
++	dcs_write_seq(dev, 0xBF, 0x40, 0x81, 0x50, 0x00, 0x1A, 0xFC, 0x01);
++	dcs_write_seq(dev, 0xC6, 0xED);
++}
++
++static int alientek_panel_enable_backlight(struct udevice *dev)
++{
++	struct mipi_dsi_panel_plat *plat = dev_get_plat(dev);
++	struct mipi_dsi_device *device = plat->device;
++	struct alientek_panel_priv *priv = dev_get_priv(dev);
++	int ret;
++
++	ret = mipi_dsi_attach(device);
++	if (ret < 0)
++		return ret;
++
++	hx839x_init_sequence_720p(dev);
++
++	ret = mipi_dsi_dcs_exit_sleep_mode(device);
++	if (ret)
++		return ret;
++
++	mdelay(125);
++
++	ret = mipi_dsi_dcs_set_display_on(device);
++	if (ret)
++		return ret;
++
++	mdelay(20);
++
++	ret = backlight_enable(priv->backlight);
++	if (ret)
++		return ret;
++
++	return 0;
++}
++
++static int alientek_panel_get_display_timing(struct udevice *dev,
++					    struct display_timing *timings)
++{
++	memcpy(timings, &atk_mipi_dsi_5x5_720x1280_timing, sizeof(*timings));
++
++	return 0;
++}
++
++static int alientek_panel_of_to_plat(struct udevice *dev)
++{
++	struct alientek_panel_priv *priv = dev_get_priv(dev);
++	int ret;
++
++	if (CONFIG_IS_ENABLED(DM_REGULATOR)) {
++		ret =  device_get_supply_regulator(dev, "power-supply",
++						   &priv->reg);
++		if (ret && ret != -ENOENT) {
++			dev_err(dev, "Warning: cannot get power supply\n");
++			return ret;
++		}
++	}
++
++	ret = gpio_request_by_name(dev, "reset-gpios", 0, &priv->reset,
++				   GPIOD_IS_OUT);
++	if (ret) {
++		dev_err(dev, "Warning: cannot get reset GPIO\n");
++		if (ret != -ENOENT)
++			return ret;
++	}
++
++	ret = uclass_get_device_by_phandle(UCLASS_PANEL_BACKLIGHT, dev,
++					   "backlight", &priv->backlight);
++	if (ret) {
++		dev_err(dev, "Cannot get backlight: ret=%d\n", ret);
++		return ret;
++	}
++
++	return 0;
++}
++
++static int alientek_panel_probe(struct udevice *dev)
++{
++	struct alientek_panel_priv *priv = dev_get_priv(dev);
++	struct mipi_dsi_panel_plat *plat = dev_get_plat(dev);
++	int ret;
++
++	if (CONFIG_IS_ENABLED(DM_REGULATOR) && priv->reg) {
++		ret = regulator_set_enable(priv->reg, true);
++		if (ret)
++			return ret;
++	}
++
++	/* reset panel */
++	dm_gpio_set_value(&priv->reset, true);
++	mdelay(1);
++	dm_gpio_set_value(&priv->reset, false);
++	mdelay(10);
++
++	/* fill characteristics of DSI data link */
++	plat->lanes = 4;
++	plat->format = MIPI_DSI_FMT_RGB888;
++	plat->mode_flags = MIPI_DSI_MODE_VIDEO |
++			   MIPI_DSI_MODE_VIDEO_BURST |
++			   MIPI_DSI_MODE_LPM |
++			   MIPI_DSI_MODE_EOT_PACKET;
++
++	return 0;
++}
++
++static const struct panel_ops alientek_panel_ops = {
++	.enable_backlight = alientek_panel_enable_backlight,
++	.get_display_timing = alientek_panel_get_display_timing,
++};
++
++static const struct udevice_id alientek_panel_ids[] = {
++	{ .compatible = "alientek,mipi-lcd" },
++	{ }
++};
++
++U_BOOT_DRIVER(alientek_panel) = {
++	.name			  = "alientek_panel",
++	.id			  = UCLASS_PANEL,
++	.of_match		  = alientek_panel_ids,
++	.ops			  = &alientek_panel_ops,
++	.of_to_plat	  = alientek_panel_of_to_plat,
++	.probe			  = alientek_panel_probe,
++	.plat_auto	= sizeof(struct mipi_dsi_panel_plat),
++	.priv_auto	= sizeof(struct alientek_panel_priv),
++};
+diff --git a/drivers/video/panel-w280bf036i-dsi.c b/drivers/video/panel-w280bf036i-dsi.c
+new file mode 100755
+index 00000000..676d51a3
+--- /dev/null
++++ b/drivers/video/panel-w280bf036i-dsi.c
+@@ -0,0 +1,261 @@
++/*
++** Copyright (C) 2022 CNflysky. All rights reserved.
++** Kernel DRM driver for Multiple Panels in DSI interface.
++*/
++#include <common.h>
++#include <backlight.h>
++#include <dm.h>
++#include <mipi_dsi.h>
++#include <panel.h>
++#include <asm/gpio.h>
++#include <dm/device_compat.h>
++#include <linux/delay.h>
++#include <power/regulator.h>
++
++struct alientek_panel_priv {
++	struct udevice *reg;
++	struct udevice *backlight;
++	struct gpio_desc reset;
++};
++
++static const struct display_timing w280bf036i_timing = {
++    .pixelclock.typ   = 22572000,   /* 22.5 MHz */
++
++    .hactive.typ      = 480,
++    .hfront_porch.typ = 30,
++    .hsync_len.typ    = 10,
++    .hback_porch.typ  = 30,
++
++    .vactive.typ      = 640,
++    .vfront_porch.typ = 20,
++    .vsync_len.typ    = 4,
++    .vback_porch.typ  = 20,
++
++    /*.flags = DISPLAY_FLAGS_DE_LOW |
++             DISPLAY_FLAGS_HSYNC_LOW |
++             DISPLAY_FLAGS_VSYNC_LOW,*/
++};
++
++static inline int panel_dsi_write(struct mipi_dsi_device *dsi, const void *seq,
++                                  size_t len) {
++  return mipi_dsi_dcs_write_buffer(dsi, seq, len);
++}
++
++#define panel_command(dsi, seq...)          \
++  {                                         \
++    const uint8_t d[] = {seq};              \
++    panel_dsi_write(dsi, d, ARRAY_SIZE(d)); \
++  }
++
++static void w280bf036i_init_sequence(struct mipi_dsi_device *dsi) {
++  // Command2 BK3 Selection: Enable the BK function of Command2
++  panel_command(dsi, 0xFF, 0x77, 0x01, 0x00, 0x00, 0x13);
++  // Unknown
++  panel_command(dsi, 0xEF, 0x08);
++  // Command2 BK0 Selection: Disable the BK function of Command2
++  panel_command(dsi, 0xFF, 0x77, 0x01, 0x00, 0x00, 0x10);
++  // Display Line Setting
++  panel_command(dsi, 0xC0, 0x4f, 0x00);
++  // Porch Control
++  panel_command(dsi, 0xC1, 0x10, 0x0c);
++  // Inversion selection & Frame Rate Control
++  panel_command(dsi, 0xC2, 0x07, 0x14);
++  // Unknown
++  panel_command(dsi, 0xCC, 0x10);
++  // Positive Voltage Gamma Control
++  panel_command(dsi, 0xB0, 0x0a, 0x18, 0x1e, 0x12, 0x16,
++				     0x0c, 0x0e, 0x0d, 0x0c, 0x29, 0x06, 0x14,
++				     0x13, 0x29, 0x33, 0x1c);
++  // Negative Voltage Gamma Control
++  panel_command(dsi, 0xB1, 0x0a, 0x19, 0x21, 0x0a, 0x0c,
++				     0x00, 0x0c, 0x03, 0x03, 0x23, 0x01, 0x0e,
++				     0x0c, 0x27, 0x2b, 0x1c);
++
++  // Command2 BK1 Selection: Enable the BK function of Command2
++  panel_command(dsi, 0xFF, 0x77, 0x01, 0x00, 0x00, 0x11);
++  // Vop Amplitude setting
++  panel_command(dsi, 0xB0, 0x5d);
++  // VCOM amplitude setting
++  panel_command(dsi, 0xB1, 0x61);
++  // VGH Voltage setting
++  panel_command(dsi, 0xB2, 0x84);
++  // TEST Command Setting
++  panel_command(dsi, 0xB3, 0x80);
++  // VGL Voltage setting
++  panel_command(dsi, 0xB5, 0x4d);
++  // Power Control 1
++  panel_command(dsi, 0xB7, 0x85);
++  // Power Control 2
++  panel_command(dsi, 0xB8, 0x20);
++  // Source pre_drive timing set1
++  panel_command(dsi, 0xC1, 0x78);
++  // Source EQ2 Setting
++  panel_command(dsi, 0xC2, 0x78);
++  // MIPI Setting 1
++  panel_command(dsi, 0xD0, 0x88);
++  // GIP Code
++  panel_command(dsi, 0xE0, 0x00, 0x00, 0x02);
++  panel_command(dsi, 0xE1, 0x06, 0xa0, 0x08, 0xa0, 0x05,
++				     0xa0, 0x07, 0xa0, 0x00, 0x44, 0x44);
++  panel_command(dsi, 0xE2, 0x20, 0x20, 0x44, 0x44, 0x96,
++				     0xa0, 0x00, 0x00, 0x96, 0xa0, 0x00, 0x00);
++  panel_command(dsi, 0xE3, 0x00, 0x00, 0x22, 0x22);
++  panel_command(dsi, 0xE4, 0x44, 0x44);
++  panel_command(dsi, 0xE5, 0x0d, 0x91, 0xa0, 0xa0, 0x0f,
++				     0x93, 0xa0, 0xa0, 0x09, 0x8d, 0xa0, 0xa0,
++				     0x0b, 0x8f, 0xa0, 0xa0);
++  panel_command(dsi, 0xE6, 0x00, 0x00, 0x22, 0x22);
++  panel_command(dsi, 0xE7, 0x44, 0x44);
++  panel_command(dsi, 0xE8, 0x0c, 0x90, 0xa0, 0xa0, 0x0e,
++				     0x92, 0xa0, 0xa0, 0x08, 0x8c, 0xa0, 0xa0,
++				     0x0a, 0x8e, 0xa0, 0xa0);
++  panel_command(dsi, 0xE9, 0x36, 0x00);
++  panel_command(dsi, 0xEB, 0x00, 0x01, 0xe4, 0xe4, 0x44,
++				     0x88, 0x40);
++  panel_command(dsi, 0xED, 0xff, 0x45, 0x67, 0xfa, 0x01,
++				     0x2b, 0xcf, 0xff, 0xff, 0xfc, 0xb2, 0x10,
++				     0xaf, 0x76, 0x54, 0xff);
++  panel_command(dsi, 0xEF, 0x10, 0x0d, 0x04, 0x08, 0x3f,
++				     0x1f);
++  // disable Command2
++  panel_command(dsi, 0xFF, 0x77, 0x01, 0x00, 0x00, 0x00);
++  u8 value = MIPI_DSI_DCS_TEAR_MODE_VBLANK;
++  mipi_dsi_dcs_write(dsi, MIPI_DCS_SET_TEAR_ON, &value,
++				 sizeof(value));
++}
++
++static int alientek_panel_enable_backlight(struct udevice *dev)
++{
++	struct mipi_dsi_panel_plat *plat = dev_get_plat(dev);
++	struct mipi_dsi_device *device = plat->device;
++	struct alientek_panel_priv *priv = dev_get_priv(dev);
++	int ret;
++
++	ret = mipi_dsi_attach(device);
++	if (ret < 0)
++		return ret;	
++	//dm_gpio_set_value(&priv->reset, false);
++	//mdelay(20);
++	//dm_gpio_set_value(&priv->reset, true);
++	//mdelay(20);
++	//dm_gpio_set_value(&priv->reset, false);
++	//mdelay(120);
++	
++	mipi_dsi_dcs_soft_reset(device);
++	mdelay(120);
++	w280bf036i_init_sequence(device);
++
++	ret = mipi_dsi_dcs_exit_sleep_mode(device);
++	if (ret)
++		return ret;
++
++	mdelay(120);
++
++	ret = mipi_dsi_dcs_set_display_on(device);
++	if (ret)
++		return ret;
++
++	mdelay(20);
++
++	ret = backlight_enable(priv->backlight);
++	if (ret)
++		return ret;
++	
++	//printf("mipi 1 lane alientek_panel_enable_backlight()\n");
++	return 0;
++}
++
++static int alientek_panel_get_display_timing(struct udevice *dev,
++					    struct display_timing *timings)
++{
++	memcpy(timings, &w280bf036i_timing, sizeof(*timings));
++	//printf("mipi 1 lane get timing\n");
++	return 0;
++}
++
++static int alientek_panel_of_to_plat(struct udevice *dev)
++{
++	struct alientek_panel_priv *priv = dev_get_priv(dev);
++	int ret;
++
++	if (CONFIG_IS_ENABLED(DM_REGULATOR)) {
++		ret =  device_get_supply_regulator(dev, "power-supply",
++						   &priv->reg);
++		if (ret && ret != -ENOENT) {
++			dev_err(dev, "Warning: cannot get power supply\n");
++			return ret;
++		}
++	}
++
++	ret = gpio_request_by_name(dev, "reset-gpios", 0, &priv->reset,
++				   GPIOD_IS_OUT);
++	if (ret) {
++		dev_err(dev, "Warning: cannot get reset GPIO\n");
++		if (ret != -ENOENT)
++			return ret;
++	}
++
++	ret = uclass_get_device_by_phandle(UCLASS_PANEL_BACKLIGHT, dev,
++					   "backlight", &priv->backlight);
++	if (ret) {
++		dev_err(dev, "Cannot get backlight: ret=%d\n", ret);
++		return ret;
++	}
++	
++	//printf("mipi 1 lane alientek_panel_of_to_plat()\n");
++	return 0;
++}
++
++static int alientek_panel_probe(struct udevice *dev)
++{
++	struct alientek_panel_priv *priv = dev_get_priv(dev);
++	struct mipi_dsi_panel_plat *plat = dev_get_plat(dev);
++	int ret;
++
++	if (CONFIG_IS_ENABLED(DM_REGULATOR) && priv->reg) {
++		ret = regulator_set_enable(priv->reg, true);
++		if (ret)
++			return ret;
++	}
++
++	/* reset panel */
++	//dm_gpio_set_value(&priv->reset, false);
++	//mdelay(20);
++	// dm_gpio_set_value(&priv->reset, true);
++	// mdelay(20);
++	// dm_gpio_set_value(&priv->reset, false);
++	// mdelay(120);
++		
++	/* fill characteristics of DSI data link */
++	plat->lanes = 1;
++	plat->format = MIPI_DSI_FMT_RGB888;
++	plat->mode_flags = MIPI_DSI_MODE_VIDEO |
++			   MIPI_DSI_MODE_VIDEO_BURST |
++			   MIPI_DSI_MODE_LPM |
++			   MIPI_DSI_MODE_EOT_PACKET;
++	
++	//printf("mipi 1 lane alientek_panel_probe()\n");
++	return 0;
++}
++
++static const struct panel_ops alientek_panel_ops = {
++	.enable_backlight = alientek_panel_enable_backlight,
++	.get_display_timing = alientek_panel_get_display_timing,
++};
++
++static const struct udevice_id dsi_panel_of_match[] = {
++    {.compatible = "wlk,w280bf036i"},
++    {}
++};
++
++U_BOOT_DRIVER(alientek_panel_w280bf036i) = {
++	.name			  = "alientek_panel_w280bf036i",
++	.id			  = UCLASS_PANEL,
++	.of_match		  = dsi_panel_of_match,
++	.ops			  = &alientek_panel_ops,
++	.of_to_plat	  = alientek_panel_of_to_plat,
++	.probe			  = alientek_panel_probe,
++	.plat_auto	= sizeof(struct mipi_dsi_panel_plat),
++	.priv_auto	= sizeof(struct alientek_panel_priv),
++};
++
+-- 
+2.43.0
+
