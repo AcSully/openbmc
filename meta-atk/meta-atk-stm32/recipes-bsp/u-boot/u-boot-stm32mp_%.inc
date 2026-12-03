@@ -17,6 +17,11 @@ SRC_URI += " \
 UBOOT_CONFIG[default_stm32mp25] = "stm32mp25_atk_defconfig,,u-boot.dtb"
 UBOOT_CONFIG[programmer_stm32mp25] = "stm32mp25_atk_defconfig,,u-boot.dtb"
 
+# libubootenv uses /etc/u-boot-initial-env when the persistent MMC environment
+# is blank on first power-on. Use its expected filename for the generated
+# environment package.
+UBOOT_INITIAL_ENV = "u-boot-initial-env"
+
 #install_stm32mp25_atk_defconfig() {
 #	install -m 0644 ${WORKDIR}/stm32mp25_atk_defconfig ${S}/configs/
 #}
