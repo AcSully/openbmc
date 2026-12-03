@@ -24,11 +24,10 @@ SUMMARY:${PN}-system = "STM32MP2 board System"
 RDEPENDS:${PN}-system =" \
     bmcweb \
     webui-vue \
-    openocd \
     ethtool \
     i2c-tools \
     libgpiod-tools \
     iperf3 \
     optee-client \
-    optee-test \
+    optee-os-stm32mp-ta-pkcs11 \
     "
