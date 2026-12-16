@@ -19,7 +19,9 @@ jobs:
   build-image:
     name: Build ATK STM32MP257D image
     # Use GitHub-hosted Linux. The cleanup below tries to make room for Yocto.
-    runs-on: ubuntu-latest
+    # Pin the host Python version; ubuntu-latest moved to Python 3.14, which
+    # this BitBake revision cannot use for recipe parsing.
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
       - name: Free space from unused preinstalled tools
