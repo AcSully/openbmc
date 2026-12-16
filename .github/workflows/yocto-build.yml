@@ -44,6 +44,17 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Restore Yocto downloads and sstate cache
+        id: yocto-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cache/openbmc-yocto/downloads
+            ~/.cache/openbmc-yocto/sstate
+          key: yocto-${{ runner.os }}-atk-stm32mp257d-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            yocto-${{ runner.os }}-atk-stm32mp257d-
+
       - name: Build image
         shell: bash
         run: |
@@ -55,14 +66,17 @@ jobs:
 
           source ./setup atk-stm32mp257d
 
+          cpu_count="$(nproc)"
+          echo "Detected ${cpu_count} available CPU(s)"
+
           cache_root="${HOME}/.cache/openbmc-yocto"
           mkdir -p "${cache_root}/downloads" "${cache_root}/sstate"
           cat >> conf/local.conf <<EOF
 
-          # Limit parallel jobs to fit the standard hosted runner.
-          BB_NUMBER_THREADS = "2"
-          BB_NUMBER_PARSE_THREADS = "2"
-          PARALLEL_MAKE = "-j 2"
+          # Match BitBake task concurrency to CPUs without nested make oversubscription.
+          BB_NUMBER_THREADS = "${cpu_count}"
+          BB_NUMBER_PARSE_THREADS = "${cpu_count}"
+          PARALLEL_MAKE = "-j 1"
 
           # Caches are local to this job; hosted runners are ephemeral.
           DL_DIR = "${cache_root}/downloads"
@@ -90,6 +104,16 @@ jobs:
           find "${deploy_dir}" -maxdepth 1 -type f -name 'obmc-phosphor-image*' -print0 \
             | sort -z \
             | xargs -0 -r sha256sum > "${deploy_dir}/SHA256SUMS"
+
+      - name: Save Yocto downloads and sstate cache
+        if: always() && steps.yocto-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            ~/.cache/openbmc-yocto/downloads
+            ~/.cache/openbmc-yocto/sstate
+          key: ${{ steps.yocto-cache.outputs.cache-primary-key }}
 
       - name: Upload deploy artifacts
         uses: actions/upload-artifact@v6
