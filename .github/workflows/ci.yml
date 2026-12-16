@@ -1,0 +1,53 @@
+name: ATK OpenBMC CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  source-checks:
+    name: MCU updater unit tests and whitespace check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install MCU updater test dependency
+        run: python -m pip install cbor2
+
+      - name: Check patch whitespace
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            git diff --check "${BASE_SHA}...${GITHUB_SHA}"
+          elif [[ "${BEFORE_SHA}" =~ ^0+$ ]]; then
+            git diff --check "${GITHUB_SHA}^" "${GITHUB_SHA}"
+          else
+            git diff --check "${BEFORE_SHA}" "${GITHUB_SHA}"
+          fi
+
+      - name: Run MCU updater unit tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/meta-atk/meta-atk-stm32/recipes-phosphor/mcu-updater/files
+        run: |
+          python -m unittest discover \
+            -s meta-atk/meta-atk-stm32/recipes-phosphor/mcu-updater/files/tests \
+            -p 'test_*.py' -v
