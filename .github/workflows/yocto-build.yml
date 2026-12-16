@@ -67,6 +67,12 @@ jobs:
           SSTATE_DIR = "${cache_root}/sstate"
           EOF
 
+          # BitBake needs unprivileged user namespaces. Relax Ubuntu's
+          # AppArmor restriction only for this ephemeral hosted runner.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
           bitbake obmc-phosphor-image
 
           deploy_dir="${GITHUB_WORKSPACE}/build/atk-stm32mp257d/tmp/deploy/images/atk-stm32mp257d"
