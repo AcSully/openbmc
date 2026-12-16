@@ -1,0 +1,61 @@
+description: ATK STM32MP257D system and chassis inventory
+events:
+    - name: Create ATK platform inventory at startup
+      description: Create the Redfish system and chassis identity objects.
+      type: startup
+      actions:
+          - name: createObjects
+            objs:
+                /system:
+                    xyz.openbmc_project.Inventory.Item:
+                        PrettyName:
+                            value: "ATK STM32MP257D"
+                            type: string
+                        Present:
+                            value: true
+                            type: boolean
+                    xyz.openbmc_project.Inventory.Item.System: {}
+                    xyz.openbmc_project.Inventory.Decorator.Asset:
+                        Manufacturer:
+                            value: "ATK"
+                            type: string
+                        Model:
+                            value: "ATK-STM32MP257D"
+                            type: string
+                        SerialNumber:
+                            value: ""
+                            type: string
+                        PartNumber:
+                            value: ""
+                            type: string
+                        BuildDate:
+                            value: ""
+                            type: string
+                /system/chassis:
+                    xyz.openbmc_project.Inventory.Item:
+                        PrettyName:
+                            value: "ATK STM32MP257D BMC Board"
+                            type: string
+                        Present:
+                            value: true
+                            type: boolean
+                    xyz.openbmc_project.Inventory.Item.Chassis:
+                        Type:
+                            value: "xyz.openbmc_project.Inventory.Item.Chassis.ChassisType.Component"
+                            type: string
+                    xyz.openbmc_project.Inventory.Decorator.Asset:
+                        Manufacturer:
+                            value: "ATK"
+                            type: string
+                        Model:
+                            value: "ATK-STM32MP257D"
+                            type: string
+                        SerialNumber:
+                            value: ""
+                            type: string
+                        PartNumber:
+                            value: ""
+                            type: string
+                        BuildDate:
+                            value: ""
+                            type: string

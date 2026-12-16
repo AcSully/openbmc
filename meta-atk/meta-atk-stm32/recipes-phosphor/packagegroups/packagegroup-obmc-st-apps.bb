@@ -23,6 +23,7 @@ RPROVIDES:${PN}-system += "virtual-obmc-system-mgmt"
 SUMMARY:${PN}-system = "STM32MP2 board System"
 RDEPENDS:${PN}-system =" \
     bmcweb \
+    atk-inventory-data \
     webui-vue \
     ethtool \
     i2c-tools \
