@@ -1,0 +1,119 @@
+name: ATK OpenBMC Yocto Build
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atk-yocto-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-image:
+    name: Build ATK STM32MP257D image
+    # Use GitHub-hosted Linux. The cleanup below tries to make room for Yocto.
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Free space from unused preinstalled tools
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/share/powershell \
+            /usr/local/share/chromium \
+            /usr/local/lib/node_modules
+          sudo docker system prune --all --force || true
+          df -h /
+
+      - name: Check out source and pinned ATK CubeMX submodule
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Build image
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          source ./setup atk-stm32mp257d
+
+          cache_root="${HOME}/.cache/openbmc-yocto"
+          mkdir -p "${cache_root}/downloads" "${cache_root}/sstate"
+          cat >> conf/local.conf <<EOF
+
+          # Limit parallel jobs to fit the standard hosted runner.
+          BB_NUMBER_THREADS = "2"
+          BB_NUMBER_PARSE_THREADS = "2"
+          PARALLEL_MAKE = "-j 2"
+
+          # Caches are local to this job; hosted runners are ephemeral.
+          DL_DIR = "${cache_root}/downloads"
+          SSTATE_DIR = "${cache_root}/sstate"
+          EOF
+
+          bitbake obmc-phosphor-image
+
+          deploy_dir="${GITHUB_WORKSPACE}/build/atk-stm32mp257d/tmp/deploy/images/atk-stm32mp257d"
+          test -d "${deploy_dir}"
+          test -n "$(find "${deploy_dir}" -maxdepth 1 -name 'obmc-phosphor-image*' -print -quit)"
+
+          {
+            printf 'commit=%s\n' "${GITHUB_SHA}"
+            printf 'machine=%s\n' 'atk-stm32mp257d'
+            printf 'image=%s\n' 'obmc-phosphor-image'
+          } > "${deploy_dir}/ci-build-info.txt"
+
+          find "${deploy_dir}" -maxdepth 1 -type f -name 'obmc-phosphor-image*' -print0 \
+            | sort -z \
+            | xargs -0 -r sha256sum > "${deploy_dir}/SHA256SUMS"
+
+      - name: Upload deploy artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: atk-stm32mp257d-${{ github.sha }}
+          path: |
+            build/atk-stm32mp257d/tmp/deploy/images/atk-stm32mp257d/obmc-phosphor-image*
+            build/atk-stm32mp257d/tmp/deploy/images/atk-stm32mp257d/SHA256SUMS
+            build/atk-stm32mp257d/tmp/deploy/images/atk-stm32mp257d/ci-build-info.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  draft-release:
+    name: Create draft firmware release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build-image
+    runs-on: ubuntu-latest
+    # Configure this environment with required reviewers in repository settings
+    # if release publication must wait for a human approval.
+    environment: firmware-release
+    permissions:
+      contents: write
+    steps:
+      - name: Download deploy artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: atk-stm32mp257d-${{ github.sha }}
+          path: release-assets
+
+      - name: Create draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --draft \
+            --verify-tag \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes
