@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Upload and optionally trial-boot an application image on an SMP-compatible MCU."""
+
+import argparse
+import json
+import sys
+
+from atk_mcu_updater.dfu import load_backend, load_transport
+from atk_mcu_updater.transport import TransportError
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", help="firmware image accepted by the MCU's SMP image handler")
+    parser.add_argument("--port", default="/dev/ttySTM3", help="dedicated SMP UART (default: %(default)s)")
+    parser.add_argument("--baudrate", type=int, default=115200)
+    parser.add_argument("--timeout", type=float, default=5.0)
+    parser.add_argument("--chunk-size", type=int, default=96)
+    parser.add_argument("--activate", action="store_true",
+                        help="request a trial boot, reset the MCU, and wait for confirmation")
+    parser.add_argument("--activation-timeout", type=float, default=90.0,
+                        help="maximum seconds to wait for the MCU to confirm (default: %(default)s)")
+    parser.add_argument("--transport", default="atk_mcu_updater.transport:SerialTransport",
+                        help="SMP transport adapter as python.module:ClassName")
+    parser.add_argument("--transport-options", default=None,
+                        help="JSON object passed to a non-default transport adapter")
+    parser.add_argument("--dfu-backend", default="atk_mcu_updater.dfu:SmpDfuBackend",
+                        help="DFU backend as python.module:ClassName")
+    args = parser.parse_args()
+    if args.activation_timeout <= 0:
+        parser.error("--activation-timeout must be greater than zero")
+
+    backend = None
+    transport = None
+    try:
+        if args.transport == "atk_mcu_updater.transport:SerialTransport":
+            transport = load_transport(args.transport, port=args.port,
+                                       baudrate=args.baudrate, timeout=args.timeout)
+        else:
+            options = json.loads(args.transport_options or "{}")
+            if not isinstance(options, dict):
+                raise ValueError("--transport-options must be a JSON object")
+            transport = load_transport(args.transport, **options)
+        backend = load_backend(args.dfu_backend, transport=transport,
+                               chunk_size=args.chunk_size)
+        transport = None  # Backend owns the transport after successful construction.
+
+        def show_progress(done, total):
+            print(f"upload: {done}/{total} bytes ({done * 100 // total}%)", file=sys.stderr)
+
+        if args.activate:
+            client = getattr(backend, "client", None)
+            if client is None or not hasattr(backend, "activate"):
+                raise ValueError("--activate requires an SMP DFU backend")
+            client.image_state()
+        backend.upload(args.image, show_progress)
+        print("SMP image upload completed")
+        if args.activate:
+            backend.activate(args.image, timeout=args.activation_timeout)
+            print("MCU rebooted and confirmed the new image")
+        return 0
+    except (OSError, ValueError, TypeError, ImportError, TransportError, RuntimeError) as exc:
+        print(f"atk-mcu-update: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        if backend is not None:
+            backend.close()
+        elif transport is not None:
+            transport.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
