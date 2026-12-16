@@ -48,6 +48,9 @@ jobs:
           # The Yocto setup script intentionally reads unset shell variables.
           set -eo pipefail
 
+          sudo apt-get update
+          sudo apt-get install --yes chrpath diffstat
+
           source ./setup atk-stm32mp257d
 
           cache_root="${HOME}/.cache/openbmc-yocto"
