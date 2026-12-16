@@ -45,7 +45,8 @@ jobs:
       - name: Build image
         shell: bash
         run: |
-          set -euo pipefail
+          # The Yocto setup script intentionally reads unset shell variables.
+          set -eo pipefail
 
           source ./setup atk-stm32mp257d
 
