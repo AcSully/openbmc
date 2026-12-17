@@ -93,8 +93,7 @@ jobs:
 
           deploy_dir="${GITHUB_WORKSPACE}/build/atk-stm32mp257d/tmp/deploy/images/atk-stm32mp257d"
           python3 "${GITHUB_WORKSPACE}/.github/scripts/package-atk.py" \
-            "${deploy_dir}" "${RUNNER_TEMP}/atk-deploy" "${GITHUB_SHA}"
-          (cd "${RUNNER_TEMP}/atk-deploy" && sha256sum -c SHA256SUMS)
+            "${deploy_dir}" "${RUNNER_TEMP}/atk-deploy"
 
       - name: Save Yocto downloads and sstate cache
         if: always() && steps.yocto-cache.outputs.cache-hit != 'true'
@@ -137,9 +136,9 @@ jobs:
         run: |
           set -euo pipefail
           cd release-assets
-          sha256sum -c SHA256SUMS
           zip -qr ../atk-stm32mp257d-deploy.zip .
-          gh release create "${GITHUB_REF_NAME}" ../atk-stm32mp257d-deploy.zip ./*.* \
+          unzip -tq ../atk-stm32mp257d-deploy.zip
+          gh release create "${GITHUB_REF_NAME}" ../atk-stm32mp257d-deploy.zip \
             --draft \
             --verify-tag \
             --title "${GITHUB_REF_NAME}" \
