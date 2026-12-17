@@ -92,41 +92,9 @@ jobs:
           bitbake obmc-phosphor-image
 
           deploy_dir="${GITHUB_WORKSPACE}/build/atk-stm32mp257d/tmp/deploy/images/atk-stm32mp257d"
-          test -d "${deploy_dir}"
-          test -n "$(find "${deploy_dir}" -maxdepth 1 -name 'obmc-phosphor-image*' -print -quit)"
-
-          # Build a complete eMMC provisioning bundle from the ST flash layout.
-          # The TSV contains paths relative to deploy_dir, so preserve those paths
-          # inside the archive along with every referenced binary.
-          flashlayout="$(find "${deploy_dir}/flashlayout_obmc-phosphor-image" \
-            -type f -name 'FlashLayout_emmc_*.tsv' -print -quit)"
-          test -n "${flashlayout}"
-          flashlayout_rel="${flashlayout#"${deploy_dir}/"}"
-          mapfile -t flash_binaries < <(awk -F '\t' '!/^#/ && $7 != "" && $7 != "none" {print $7}' "${flashlayout}")
-          test "${#flash_binaries[@]}" -gt 0
-          for binary in "${flash_binaries[@]}"; do
-            test -f "${deploy_dir}/${binary}" || {
-              echo "Flash layout references missing file: ${binary}" >&2
-              exit 1
-            }
-          done
-
-          flash_package="${deploy_dir}/atk-stm32mp257d-emmc-flash.tar.xz"
-          tar -C "${deploy_dir}" -cJf "${flash_package}" \
-            "${flashlayout_rel}" "${flash_binaries[@]}"
-
-          {
-            printf 'commit=%s\n' "${GITHUB_SHA}"
-            printf 'machine=%s\n' 'atk-stm32mp257d'
-            printf 'image=%s\n' 'obmc-phosphor-image'
-            printf 'flash_package=%s\n' 'atk-stm32mp257d-emmc-flash.tar.xz'
-          } > "${deploy_dir}/ci-build-info.txt"
-
-          find "${deploy_dir}" -maxdepth 1 -type f \
-            \( -name 'obmc-phosphor-image*' -o -name 'st-image-bootfs*.bootfs.ext4' \
-               -o -name 'atk-stm32mp257d-emmc-flash.tar.xz' \) -print0 \
-            | sort -z \
-            | xargs -0 -r sha256sum > "${deploy_dir}/SHA256SUMS"
+          python3 "${GITHUB_WORKSPACE}/.github/scripts/package-atk.py" \
+            "${deploy_dir}" "${RUNNER_TEMP}/atk-deploy" "${GITHUB_SHA}"
+          (cd "${RUNNER_TEMP}/atk-deploy" && sha256sum -c SHA256SUMS)
 
       - name: Save Yocto downloads and sstate cache
         if: always() && steps.yocto-cache.outputs.cache-hit != 'true'
@@ -142,12 +110,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: atk-stm32mp257d-${{ github.sha }}
-          path: |
-            build/atk-stm32mp257d/tmp/deploy/images/atk-stm32mp257d/obmc-phosphor-image*
-            build/atk-stm32mp257d/tmp/deploy/images/atk-stm32mp257d/st-image-bootfs*.bootfs.ext4
-            build/atk-stm32mp257d/tmp/deploy/images/atk-stm32mp257d/atk-stm32mp257d-emmc-flash.tar.xz
-            build/atk-stm32mp257d/tmp/deploy/images/atk-stm32mp257d/SHA256SUMS
-            build/atk-stm32mp257d/tmp/deploy/images/atk-stm32mp257d/ci-build-info.txt
+          path: ${{ runner.temp }}/atk-deploy/
           if-no-files-found: error
           retention-days: 14
 
@@ -173,7 +136,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release create "${GITHUB_REF_NAME}" release-assets/* \
+          cd release-assets
+          sha256sum -c SHA256SUMS
+          zip -qr ../atk-stm32mp257d-deploy.zip .
+          gh release create "${GITHUB_REF_NAME}" ../atk-stm32mp257d-deploy.zip ./*.* \
             --draft \
             --verify-tag \
             --title "${GITHUB_REF_NAME}" \
