@@ -1,5 +1,5 @@
 bmc_booted:
-    power:
+    heartbeat_red:
         Action: 'Blink'
         DutyOn: 50
         Period: 1000

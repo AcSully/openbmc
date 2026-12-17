@@ -41,6 +41,8 @@ jobs:
       - name: Check out source and pinned ATK CubeMX submodule
         uses: actions/checkout@v6
         with:
+          # git describe needs reachable release tags and their history.
+          fetch-depth: 0
           submodules: recursive
           persist-credentials: false
 

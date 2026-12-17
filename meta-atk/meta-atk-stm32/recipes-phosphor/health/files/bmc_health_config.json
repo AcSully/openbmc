@@ -1,0 +1,59 @@
+{
+    "CPU": {
+        "Threshold": {
+            "Critical_Upper": {
+                "Value": 90.0,
+                "Log": true,
+                "Target": ""
+            },
+            "Warning_Upper": {
+                "Value": 80.0,
+                "Log": false,
+                "Target": ""
+            }
+        }
+    },
+    "CPU_User": {},
+    "CPU_Kernel": {},
+    "Memory": {},
+    "Memory_Available": {
+        "Threshold": {
+            "Critical_Lower": {
+                "Value": 15.0,
+                "Log": true,
+                "Target": ""
+            }
+        }
+    },
+    "Memory_Free": {},
+    "Memory_Shared": {
+        "Threshold": {
+            "Critical_Upper": {
+                "Value": 85.0,
+                "Log": true,
+                "Target": ""
+            }
+        }
+    },
+    "Memory_Buffered_And_Cached": {},
+    "Storage_RW": {
+        "Path": "/",
+        "Threshold": {
+            "Critical_Lower": {
+                "Value": 15.0,
+                "Log": true,
+                "Target": ""
+            }
+        }
+    },
+    "Storage_TMP": {
+        "Path": "/tmp",
+        "Threshold": {
+            "Critical_Lower": {
+                "Value": 15.0,
+                "Log": true,
+                "Target": ""
+            }
+        }
+    }
+}

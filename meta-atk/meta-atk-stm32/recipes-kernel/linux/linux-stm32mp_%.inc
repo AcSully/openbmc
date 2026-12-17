@@ -25,15 +25,28 @@ SRC_URI += " \
 	file://${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/0008-arm64-defconfig-drop-the-redundant-_bak-copy.patch \
 	file://${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/0009-net-phy-motorcomm-reapply-YT8531-clock-output-config.patch \
 	file://${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/0010-spi-sram-cleanup.patch \
+	file://${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/0011-leds-add-aw2013-qcom-driver.patch \
 	file://${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/trace-enable.config \
 	file://${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/mr75203.config \
+	file://${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/aw2013.config \
     "
 
 # trace-enable.service needs event tracing to provide /sys/kernel/debug/tracing/set_event.
 KERNEL_CONFIG_FRAGMENTS:append:atk-stm32mp257d = " \
     ${UNPACKDIR}/${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/trace-enable.config \
     ${UNPACKDIR}/${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/mr75203.config \
+    ${UNPACKDIR}/${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/aw2013.config \
     "
+
+# Both drivers must be available before userspace without module packages.
+do_compile:prepend:atk-stm32mp257d() {
+    for option in CONFIG_I2C_STM32F7 CONFIG_LEDS_AW2013_QCOM; do
+        grep -qx "$option=y" ${B}/.config || bbfatal "$option must be built in"
+    done
+    if grep -q '^CONFIG_LEDS_AW2013=' ${B}/.config; then
+        bbfatal "The upstream and ATK AW2013 drivers claim the same device"
+    fi
+}
 
 # ------------------------------------------------
 # Generate Kernel Makefile for usage of EXTERNAL DT with cubemx devicetree
