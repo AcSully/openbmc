@@ -9,6 +9,8 @@ SRC_URI += " \
 	file://0003-stm32mp25-add-trimmed-defconfig-for-ATK-STM32MP257-b.patch \
 "
 
+SRC_URI += "file://0004-atk-enable-temporary-mac.patch"
+
 # U-Boot's defconfig is the first field of UBOOT_CONFIG[<key>] (turned into
 # UBOOT_MACHINE by uboot-config.bbclass). stm32mp25_atk_defconfig lives in this
 # bbappend's file directory and is copied into ${S}/configs by

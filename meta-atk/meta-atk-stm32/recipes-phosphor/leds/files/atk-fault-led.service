@@ -1,0 +1,12 @@
+[Unit]
+Description=ATK AW2013 BMC fault indicator
+After=dbus.service phosphor-health-monitor.service phosphor-ledcontroller.service xyz.openbmc_project.LED.GroupManager.service
+ConditionPathExists=/sys/class/leds/aw2013-red/brightness
+
+[Service]
+ExecStart=/usr/bin/atk-fault-led
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,135 @@
+#!/usr/bin/python3
+"""Select ATK MACs in Linux port order. Only --apply modifies the system."""
+import hashlib
+import os
+import subprocess
+import sys
+
+EEPROM = "/sys/bus/i2c/devices/1-0050/eeprom"
+# Linux eth0 = ETH1 = U-Boot ethernet1, eth1 = ETH2 = ethernet0.
+PORTS = (("eth0", "eth1addr", "482c0000.eth1"),
+         ("eth1", "ethaddr", "482d0000.eth2"))
+
+
+def valid(value):
+    if len(value) != 17 or value[2::3] != ":" * 5:
+        return False
+    digits = value.replace(":", "")
+    return (len(digits) == 12 and all(c in "0123456789abcdef" for c in digits)
+            and int(digits, 16) != 0 and not int(digits[:2], 16) & 1)
+
+
+def board_macs(data):
+    """IPMI FRU Board custom fields 1 and 2, type 3, colon-delimited ASCII."""
+    header = data[:8]
+    if len(header) != 8 or header[0] != 1 or sum(header) % 256 or not header[3]:
+        raise ValueError("invalid FRU header or missing board area")
+    start = header[3] * 8
+    if start + 2 > len(data):
+        raise ValueError("missing board data")
+    length = data[start + 1] * 8
+    area = data[start:start + length]
+    if not length or len(area) != length or area[0] != 1 or sum(area) % 256:
+        raise ValueError("invalid board length, version or checksum")
+    pos = 6
+    fields = []
+    while pos < length - 1:
+        tag = area[pos]
+        pos += 1
+        if tag == 0xc1:
+            break
+        end = pos + (tag & 63)
+        if end >= length:
+            raise ValueError("truncated board field")
+        fields.append((tag, area[pos:end]))
+        pos = end
+    else:
+        raise ValueError("missing board end marker")
+    pair = [raw.decode("ascii").lower() for tag, raw in fields[5:7] if tag == 0xd1]
+    if len(set(pair)) != 2 or not all(map(valid, pair)):
+        raise ValueError("expected two distinct unicast MACs in board custom fields 1/2")
+    return pair
+
+
+def fallback(env, uid):
+    pair = []
+    for iface, key, _ in PORTS:
+        value = env.get(key, "")
+        if not valid(value) or value in pair:
+            if (len(uid) != 24 or not all(c in "0123456789abcdef" for c in uid)
+                    or uid in ("0" * 24, "f" * 24)):
+                raise ValueError("no usable STM32 serial number")
+            digest = hashlib.sha256((uid + ":" + iface).encode()).digest()
+            value = "02:" + digest[:5].hex(":")
+        pair.append(value)
+    if pair[0] == pair[1]:
+        raise ValueError("duplicate MAC addresses")
+    return pair
+
+
+def read_env():
+    output = subprocess.check_output(["fw_printenv"], timeout=3)
+    env = {}
+    for line in output.splitlines():
+        key, _, value = line.partition(b"=")
+        if key in (b"ethaddr", b"eth1addr"):
+            env[key.decode()] = value.decode("ascii", "replace").lower()
+    return env
+
+
+def sync_env(env, pair):
+    changes = "".join(f"{key}={value}\n" for (_, key, _), value in zip(PORTS, pair)
+                      if env.get(key) != value)
+    if not changes:
+        return
+    subprocess.run(["fw_setenv", "-s", "/dev/stdin"], input=changes.encode(), check=True)
+    saved = read_env()
+    if any(saved.get(key) != value for (_, key, _), value in zip(PORTS, pair)):
+        raise RuntimeError("U-Boot MAC readback mismatch")
+
+
+def main(apply):
+    try:
+        env = read_env()
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"U-Boot environment unavailable, skipping writes: {exc}", file=sys.stderr)
+        env = None
+    try:
+        with open(EEPROM, "rb") as f:
+            pair = board_macs(f.read(4096))
+        factory = True
+    except (OSError, ValueError) as exc:
+        print(f"EEPROM: {exc}, using U-Boot or UID fallback", file=sys.stderr)
+        factory = False
+        try:
+            with open("/proc/device-tree/serial-number", "rb") as f:
+                uid = f.read().rstrip(b"\0").decode("ascii").lower()
+        except (OSError, UnicodeError):
+            uid = ""
+        pair = fallback(env or {}, uid)
+
+    updates = []
+    for (iface, key, device), value in zip(PORTS, pair):
+        path = "/sys/class/net/" + iface
+        if os.path.basename(os.path.realpath(path + "/device")) != device:
+            raise RuntimeError(f"unexpected hardware mapping for {iface}")
+        source = "FRU" if factory else ("U-Boot" if (env or {}).get(key) == value else "UID")
+        print(f"{iface} ({key}) {value} from {source}")
+        with open(path + "/address") as f:
+            if f.read().strip() == value:
+                continue
+        if apply:
+            with open(path + "/flags") as f:
+                if int(f.read(), 16) & 1:
+                    raise RuntimeError(f"refusing to change active {iface}")
+            updates.append((iface, value))
+    for iface, value in updates:
+        subprocess.run(["ip", "link", "set", "dev", iface, "address", value], check=True)
+    if apply and factory and env is not None:
+        sync_env(env, pair)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] not in ([], ["--apply"]):
+        sys.exit("usage: atk-mac-address [--apply]")
+    main(len(sys.argv) == 2)

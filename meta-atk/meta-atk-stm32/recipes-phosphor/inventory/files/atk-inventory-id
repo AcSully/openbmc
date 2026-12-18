@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+source_file=/proc/device-tree/serial-number
+[ -r "$source_file" ] || exit 0
+uid=$(tr -d '\000' < "$source_file")
+case "$uid" in
+    *[!0-9a-fA-F]*|000000000000000000000000|FFFFFFFFFFFFFFFFFFFFFFFF|ffffffffffffffffffffffff) exit 0 ;;
+esac
+[ "${#uid}" -eq 24 ] || exit 0
+
+service=xyz.openbmc_project.Inventory.Manager
+asset=xyz.openbmc_project.Inventory.Decorator.Asset
+for item in system system/chassis; do
+    path=/xyz/openbmc_project/inventory/$item
+    current=$(busctl get-property "$service" "$path" "$asset" SerialNumber)
+    if [ "$current" = 's ""' ]; then
+        busctl set-property "$service" "$path" "$asset" SerialNumber s "$uid"
+    fi
+done

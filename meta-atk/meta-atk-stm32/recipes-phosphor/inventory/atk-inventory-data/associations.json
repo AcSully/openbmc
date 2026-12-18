@@ -8,8 +8,8 @@
           "rType": "chassis"
         },
         "paths": [
-          "/xyz/openbmc_project/sensors/temperature/inlet_cpu",
-          "/xyz/openbmc_project/sensors/temperature/outlet_cpu",
+          "/xyz/openbmc_project/sensors/temperature/bmc_soc",
+          "/xyz/openbmc_project/sensors/temperature/bmc_cpu",
           "/xyz/openbmc_project/sensors/voltage/cpu_vin1",
           "/xyz/openbmc_project/sensors/voltage/cpu_vin2"
         ]

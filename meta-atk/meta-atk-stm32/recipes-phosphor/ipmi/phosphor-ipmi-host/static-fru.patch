@@ -1,0 +1,26 @@
+Subject: [PATCH] Only initialize FruDevice when using dynamic storage
+
+The static storage handler already serves inventory-backed FRUs.
+Avoid querying the absent FruDevice service and registering duplicate
+FRU commands. Keep the other storage handlers unchanged.
+
+Upstream-Status: Inappropriate [ATK static inventory configuration]
+
+--- a/dbus-sdr/storagecommands.cpp
++++ b/dbus-sdr/storagecommands.cpp
+@@ -1255,6 +1255,7 @@
+ 
+ void registerStorageFunctions()
+ {
++#if defined(FEATURE_DYNAMIC_SENSORS) || defined(FEATURE_DYNAMIC_STORAGES_ONLY)
+     createTimers();
+     startMatch();
+ 
+@@ -1271,6 +1272,7 @@
+     ipmi::registerHandler(ipmi::prioOpenBmcBase, ipmi::netFnStorage,
+                           ipmi::storage::cmdWriteFruData,
+                           ipmi::Privilege::Operator, ipmiStorageWriteFruData);
++#endif
+ 
+     // <Get SEL Info>
+     ipmi::registerHandler(ipmi::prioOpenBmcBase, ipmi::netFnStorage,

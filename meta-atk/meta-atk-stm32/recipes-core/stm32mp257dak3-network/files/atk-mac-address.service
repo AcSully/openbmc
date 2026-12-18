@@ -1,0 +1,18 @@
+[Unit]
+Description=Select ATK Ethernet addresses before network configuration
+DefaultDependencies=no
+Wants=stm32-ethernet.service systemd-udev-trigger.service
+After=stm32-ethernet.service systemd-udev-trigger.service
+Before=network-pre.target systemd-networkd.service sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStartPre=-@SBINDIR@/modprobe at24
+ExecStartPre=@SBINDIR@/udevadm wait --timeout=5 /sys/class/net/eth0 /sys/class/net/eth1
+ExecStartPre=-@SBINDIR@/udevadm wait --timeout=2 /dev/disk/by-partlabel/u-boot-env
+ExecStart=@BINDIR@/atk-mac-address --apply
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

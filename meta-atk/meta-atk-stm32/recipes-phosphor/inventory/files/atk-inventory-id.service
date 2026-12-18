@@ -1,0 +1,12 @@
+[Unit]
+Description=Use the STM32 UID for missing ATK inventory serial numbers
+Requires=xyz.openbmc_project.Inventory.Manager.service
+After=xyz.openbmc_project.Inventory.Manager.service
+Before=phosphor-ipmi-host.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/atk-inventory-id
+
+[Install]
+WantedBy=xyz.openbmc_project.Inventory.Manager.service

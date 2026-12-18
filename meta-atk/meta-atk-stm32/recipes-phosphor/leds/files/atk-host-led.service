@@ -1,0 +1,12 @@
+[Unit]
+Description=ATK AW2013 host power indicator
+After=dbus.service xyz.openbmc_project.LED.GroupManager.service
+ConditionPathExists=/sys/class/leds/aw2013-green/blink
+
+[Service]
+ExecStart=/usr/bin/atk-host-led
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

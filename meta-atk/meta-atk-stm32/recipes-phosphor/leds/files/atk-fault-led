@@ -1,0 +1,122 @@
+#!/usr/bin/python3
+# Drive the ATK red LED from existing BMC health and temperature alarms.
+import json
+import os
+import select
+import subprocess
+import time
+
+BASE = "xyz.openbmc_project"
+ROOT = "/xyz/openbmc_project"
+HEALTH = BASE + ".Common.Threshold"
+TEMP = BASE + ".Sensor.Threshold."
+GROUP = ROOT + "/led/groups/enclosure_fault"
+RED = ROOT + "/led/physical/aw2013_red"
+LED = BASE + ".Led.Physical"
+LEVEL = {"Warning": 1, "Critical": 2}
+STATES = ("Off", "On", "Blink")
+
+
+def bus(*args):
+    output = subprocess.check_output(
+        ["busctl", "--timeout=3", "--json=short", *args], stderr=subprocess.PIPE)
+    if output:
+        return json.loads(output)["data"]
+
+
+def objects(service, root):
+    return bus("call", service, ROOT + root, "org.freedesktop.DBus.ObjectManager",
+               "GetManagedObjects")[0]
+
+
+def health_level(metrics):
+    level = 0
+    for path, interfaces in metrics.items():
+        if path.startswith(ROOT + "/metric/bmc/") and HEALTH in interfaces:
+            for kind, bound in interfaces[HEALTH]["Asserted"]["data"]:
+                level = max(level, LEVEL.get(kind.rsplit(".", 1)[-1], 0))
+    return level
+
+
+def temperature_level(sensors):
+    level = 0
+    for path, interfaces in sensors.items():
+        if not path.startswith(ROOT + "/sensors/temperature/"):
+            continue
+        for kind, severity in LEVEL.items():
+            alarms = interfaces.get(TEMP + kind, {})
+            for side in ("Low", "High"):
+                key = kind + "Alarm" + side
+                if key in alarms and alarms[key]["data"]:
+                    level = max(level, severity)
+    return level
+
+
+def temperatures():
+    paths = bus("call", BASE + ".ObjectMapper", ROOT + "/object_mapper",
+                BASE + ".ObjectMapper", "GetSubTree", "sias",
+                ROOT + "/sensors/temperature", "0", "2",
+                TEMP + "Warning", TEMP + "Critical")[0]
+    services = {name for providers in paths.values() for name in providers}
+    if not services:
+        raise ValueError("temperature sensors unavailable")
+    return max(temperature_level(objects(name, "/sensors")) for name in services)
+
+
+def enclosure():
+    return int(bus("get-property", BASE + ".LED.GroupManager", GROUP,
+                   BASE + ".Led.Group", "Asserted"))
+
+
+def set_red(level):
+    args = (BASE + ".LED.Controller", RED, LED)
+    action = LED + ".Action." + STATES[level]
+    if level == 2:
+        for key, signature, value in (("Period", "q", 500), ("DutyOn", "y", 50)):
+            if bus("get-property", *args, key) != value:
+                bus("set-property", *args, key, signature, str(value))
+    if bus("get-property", *args, "State") != action:
+        bus("set-property", *args, "State", "s", action)
+
+
+def main():
+    # Read a fresh snapshot on changes. Periodic reconciliation also handles
+    # service restarts. Keep the last known alarm if a provider disappears.
+    match = "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'"
+    filters = [match + ",arg0='" + iface + "'" for iface in
+               (HEALTH, TEMP + "Warning", TEMP + "Critical")]
+    filters.append(match + ",path='" + GROUP + "'")
+    readers = {"health": lambda: health_level(objects(BASE + ".HealthMon", "/metric")),
+               "temperature": temperatures, "enclosure": enclosure}
+    levels = {}
+    missing = set()
+    previous = None
+    monitor = subprocess.Popen(["dbus-monitor", "--system", "--profile", *filters],
+                               stdout=subprocess.PIPE)
+    try:
+        while True:
+            for name, read in readers.items():
+                try:
+                    levels[name] = read()
+                    missing.discard(name)
+                except (subprocess.CalledProcessError, ValueError, KeyError) as exc:
+                    if name not in missing:
+                        print(name, "unavailable:", exc, flush=True)
+                    missing.add(name)
+            level = max(levels.values(), default=0)
+            if level or not missing:
+                set_red(level)
+                if previous != level:
+                    print("AW2013 red:", STATES[level], levels, flush=True)
+                    previous = level
+            if select.select([monitor.stdout], [], [], 5 if missing else 30)[0]:
+                if not os.read(monitor.stdout.fileno(), 65536):
+                    raise RuntimeError("D-Bus monitor stopped")
+                time.sleep(0.15)
+    finally:
+        monitor.terminate()
+        monitor.wait()
+
+
+if __name__ == "__main__":
+    main()

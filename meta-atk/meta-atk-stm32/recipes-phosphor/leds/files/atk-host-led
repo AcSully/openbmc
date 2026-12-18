@@ -1,0 +1,66 @@
+#!/bin/bash
+# The AW2013 hardware handles fading between state changes.
+set -eu
+led=/sys/class/leds/aw2013-green
+base=xyz.openbmc_project
+root=/xyz/openbmc_project
+
+state() {
+    local value
+    value=$(busctl --timeout=2 get-property "$base.State.$1" "$root/state/$2" \
+        "$base.State.$1" "$3" 2>/dev/null) || return 0
+    value=${value##*.}
+    printf '%s' "${value%\"}"
+}
+
+mode() {
+    local bmc host chassis
+    bmc=$(state BMC bmc0 CurrentBMCState)
+    host=$(state Host host0 CurrentHostState)
+    chassis=$(state Chassis chassis0 CurrentPowerState)
+    case "$bmc:$host:$chassis" in
+        Ready:Off:Off) echo breathe ;;
+        Ready:TransitioningTo*:*) echo transition ;;
+        Ready:*:On) echo on ;;
+        *) echo off ;;
+    esac
+}
+
+apply_mode() {
+    echo none > "$led/trigger"
+    echo 0 > "$led/blink"
+    case "$1" in
+        breathe) echo 1 > "$led/blink" ;;
+        on) cat "$led/max_brightness" > "$led/brightness" ;;
+        transition)
+            echo timer > "$led/trigger"
+            echo 250 > "$led/delay_on"
+            echo 250 > "$led/delay_off"
+            ;;
+    esac
+}
+
+# Subscribe before taking the first snapshot. Retry after startup races
+# or a state provider restart without continuously rewriting the LEDs.
+match="type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'"
+exec 3< <(dbus-monitor --system --profile \
+    "$match,path_namespace='$root/state'" \
+    "$match,path='$root/led/groups/power_on'")
+previous=
+while :; do
+    current=$(mode)
+    if [[ $current != "$previous" ]]; then
+        apply_mode "$current"
+        echo "AW2013 green: $current"
+        previous=$current
+    fi
+    if IFS= read -r -t 30 event <&3; then
+        if [[ $event == *"/groups/power_on"* ]]; then
+            # Let the group manager finish its own LED write first.
+            usleep 200000
+            previous=
+        fi
+    elif (( $? < 128 )); then
+        exit 1
+    fi
+done

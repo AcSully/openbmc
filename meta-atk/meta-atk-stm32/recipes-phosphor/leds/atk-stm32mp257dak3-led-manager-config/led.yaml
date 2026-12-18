@@ -6,21 +6,21 @@ bmc_booted:
         Priority: 'On'
 
 power_on:
-    power:
+    aw2013_green:
         Action: 'On'
         DutyOn: 50
         Period: 0
         Priority: 'On'
 
 enclosure_fault:
-    fault:
+    aw2013_red:
         Action: 'On'
         DutyOn: 50
         Period: 0
         Priority: 'Blink'
 
 enclosure_identify:
-    identify:
+    aw2013_blue:
         Action: 'Blink'
         DutyOn: 50
         Period: 1000
