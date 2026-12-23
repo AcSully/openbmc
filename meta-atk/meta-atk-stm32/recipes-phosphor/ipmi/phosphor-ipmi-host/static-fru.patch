@@ -9,17 +9,17 @@ diff --git a/dbus-sdr/storagecommands.cpp b/dbus-sdr/storagecommands.cpp
 --- a/dbus-sdr/storagecommands.cpp
 +++ b/dbus-sdr/storagecommands.cpp
 @@ -1255,6 +1255,7 @@
- 
+
  void registerStorageFunctions()
  {
 +#if defined(FEATURE_DYNAMIC_SENSORS) || defined(FEATURE_DYNAMIC_STORAGES_ONLY)
      createTimers();
      startMatch();
- 
+
 @@ -1272,6 +1273,8 @@
                            ipmi::storage::cmdWriteFruData,
                            ipmi::Privilege::Operator, ipmiStorageWriteFruData);
- 
+
 +#endif
 +
      // <Get SEL Info>
@@ -31,7 +31,7 @@ diff --git a/user_channel/channel_mgmt.cpp b/user_channel/channel_mgmt.cpp
 @@ -1394,19 +1394,51 @@
          throw std::ios_base::failure("Failed to load channel configuration");
      }
- 
+
 -    /* Populate the channel persist data */
 -    if (readChannelPersistData() != 0)
 -    {
@@ -89,4 +89,3 @@ diff --git a/user_channel/channel_mgmt.cpp b/user_channel/channel_mgmt.cpp
 +                "Failed to read restored channel access configuration");
          }
      }
- 
