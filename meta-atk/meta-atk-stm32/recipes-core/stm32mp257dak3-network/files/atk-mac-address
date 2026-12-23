@@ -51,6 +51,25 @@ def board_macs(data):
     return pair
 
 
+def boot_macs(env):
+    # OTP and UID addresses may only exist in U-Boot's in-memory environment.
+    # Follow Linux of_get_mac_address() order for the active device tree.
+    result = dict(env)
+    for iface, key, _ in PORTS:
+        if valid(result.get(key, "")):
+            continue
+        for prop in ("mac-address", "local-mac-address", "address"):
+            try:
+                with open(f"/sys/class/net/{iface}/device/of_node/{prop}", "rb") as f:
+                    value = f.read(7).hex(":")
+            except OSError:
+                continue
+            if valid(value):
+                result[key] = value
+                break
+    return result
+
+
 def fallback(env, uid):
     pair = []
     for iface, key, _ in PORTS:
@@ -106,14 +125,22 @@ def main(apply):
                 uid = f.read().rstrip(b"\0").decode("ascii").lower()
         except (OSError, UnicodeError):
             uid = ""
-        pair = fallback(env or {}, uid)
+        boot = boot_macs(env or {})
+        pair = fallback(boot, uid)
 
     updates = []
     for (iface, key, device), value in zip(PORTS, pair):
         path = "/sys/class/net/" + iface
         if os.path.basename(os.path.realpath(path + "/device")) != device:
             raise RuntimeError(f"unexpected hardware mapping for {iface}")
-        source = "FRU" if factory else ("U-Boot" if (env or {}).get(key) == value else "UID")
+        if factory:
+            source = "FRU"
+        elif (env or {}).get(key) == value:
+            source = "U-Boot environment"
+        elif boot.get(key) == value:
+            source = "U-Boot device tree"
+        else:
+            source = "UID"
         print(f"{iface} ({key}) {value} from {source}")
         with open(path + "/address") as f:
             if f.read().strip() == value:

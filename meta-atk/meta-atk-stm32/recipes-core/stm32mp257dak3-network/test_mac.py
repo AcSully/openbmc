@@ -1,3 +1,4 @@
+import io
 import runpy
 import unittest
 from pathlib import Path
@@ -33,6 +34,24 @@ class MacTests(unittest.TestCase):
                        fru(["00:00:00:00:00:00", PAIR[1]])]:
             with self.assertRaises(ValueError):
                 mac["board_macs"](record)
+
+    def test_board_uid(self):
+        self.assertEqual(mac["fallback"]({}, "001d00344136501900353059"),
+                         ["02:c7:ff:4e:0b:f6", "02:f3:90:0c:59:50"])
+
+    @patch("builtins.open")
+    def test_boot_macs(self, opened):
+        opened.side_effect = [io.BytesIO(bytes(6)), io.BytesIO(bytes.fromhex("020102030405"))]
+        env = {"ethaddr": PAIR[1]}
+        boot = mac["boot_macs"](env)
+        self.assertEqual(mac["fallback"](boot, UID), PAIR)
+        self.assertEqual(env, {"ethaddr": PAIR[1]})
+        self.assertEqual(opened.call_count, 2)
+        opened.assert_called_with("/sys/class/net/eth0/device/of_node/local-mac-address", "rb")
+
+    @patch("builtins.open", side_effect=FileNotFoundError)
+    def test_missing_dt(self, opened):
+        self.assertEqual(mac["boot_macs"]({}), {})
 
     def test_fallback(self):
         pair = mac["fallback"]({}, UID)

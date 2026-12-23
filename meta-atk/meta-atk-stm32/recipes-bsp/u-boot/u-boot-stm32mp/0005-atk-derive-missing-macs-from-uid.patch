@@ -1,0 +1,78 @@
+Subject: [PATCH] stm32mp2: derive missing ATK MACs before Ethernet probe
+
+Populate only the two ATK ports after STM32 OTP setup. Use the same
+serial and port names as OpenBMC so the standard Ethernet FDT fixup
+can pass the final addresses to Linux. Retain the random fallback for
+an absent or unusable serial number.
+
+Upstream-Status: Inappropriate [ATK board port mapping and UID policy]
+
+--- a/board/st/stm32mp2/stm32mp2.c
++++ b/board/st/stm32mp2/stm32mp2.c
+@@ -35,10 +35,12 @@
+ #include <dm/ofnode.h>
+ #include <dm/uclass.h>
+ #include <dt-bindings/gpio/gpio.h>
++#include <linux/ctype.h>
+ #include <linux/delay.h>
+ #include <linux/err.h>
+ #include <linux/iopoll.h>
+ #include <linux/stringify.h>
++#include <u-boot/sha256.h>
+ 
+ #define SYSCFG_ETHCR_ETH_SEL_MII	0
+ #define SYSCFG_ETHCR_ETH_SEL_RGMII	BIT(4)
+@@ -612,12 +614,53 @@
+ 	return mmc_get_boot();
+ }
+ 
++/* Match atk-mac-address: SHA256(lowercase serial# + ":" + Linux name). */
++static void atk_setup_uid_macs(void)
++{
++	/* ethernet0 is ETH2 (Linux eth1), ethernet1 is ETH1 (Linux eth0). */
++	static const char *const suffix[] = { ":eth1", ":eth0" };
++	const char *serial = env_get("serial#");
++	char input[24 + sizeof(":eth0")];
++	u8 digest[SHA256_SUM_LEN], mac[ARP_HLEN];
++	unsigned int i;
++
++	if (!serial || strlen(serial) != 24)
++		return;
++
++	for (i = 0; i < 24; i++) {
++		if (!isxdigit(serial[i]))
++			return;
++		input[i] = tolower(serial[i]);
++	}
++	if (!memcmp(input, "000000000000000000000000", 24) ||
++	    !memcmp(input, "ffffffffffffffffffffffff", 24))
++		return;
++
++	for (i = 0; i < ARRAY_SIZE(suffix); i++) {
++		/* arch_misc_init() already imported any valid OTP addresses. */
++		if (eth_env_get_enetaddr_by_index("eth", i, mac))
++			continue;
++
++		memcpy(input + 24, suffix[i], sizeof(":eth0"));
++		sha256_csum_wd((const u8 *)input, sizeof(input) - 1, digest,
++			       CHUNKSZ_SHA256);
++		mac[0] = 0x02;
++		memcpy(mac + 1, digest, ARP_HLEN - 1);
++		if (eth_env_set_enetaddr_by_index("eth", i, mac))
++			log_err("Cannot set UID MAC for ethernet%u\n", i);
++		else
++			printf("ethernet%u: UID MAC %pM\n", i, mac);
++	}
++}
++
+ int board_late_init(void)
+ {
+ 	const void *fdt_compat;
+ 	int fdt_compat_len;
+ 	char dtb_name[256];
+ 	int buf_len;
++
++	atk_setup_uid_macs();
+ 
+ 	if (board_is_stm32mp257_eval())
+ 		board_stm32mp25x_eval_init();
