@@ -13,3 +13,16 @@ do_configure() {
 }
 do_compile[noexec] = "1"
 do_install[noexec] = "1"
+
+SRC_URI:append = " ${@oe.utils.conditional('ATK_PCIE_EP', '1', 'file://enable-atk-pcie-ep.patch', '', d)}"
+
+# CubeMX exports CRLF files. Normalize only the patch targets in S.
+python do_patch:prepend() {
+    if d.getVar("ATK_PCIE_EP") == "1":
+        from pathlib import Path
+        root = Path(d.getVar("S")) / "CA35/DeviceTree/STM32MP257DAK3"
+        for component in ("kernel", "u-boot", "optee-os"):
+            suffix = "-rif.dtsi" if component == "optee-os" else ".dts"
+            src = root / component / ("stm32mp257d-stm32mp257dak3-mx" + suffix)
+            src.write_bytes(src.read_bytes().replace(b"\r\n", b"\n"))
+}

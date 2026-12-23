@@ -1,0 +1,43 @@
+Subject: [PATCH] arm64: dts: enable the ATK BMC PCIe endpoint
+
+Use the existing endpoint pins and PERST input. Leave the root complex
+disabled and let configfs select the endpoint function. Limit the ATK
+endpoint to Gen1 to avoid speed changes during link training.
+
+Allow CID1 to read and write the RISAF5 PCIe outbound aperture for
+MSI and data transfers. Keep all other compartments unchanged.
+
+Upstream-Status: Inappropriate [ATK board configuration]
+
+--- a/CA35/DeviceTree/STM32MP257DAK3/kernel/stm32mp257d-stm32mp257dak3-mx.dts
++++ b/CA35/DeviceTree/STM32MP257DAK3/kernel/stm32mp257d-stm32mp257dak3-mx.dts
+@@ -1968,5 +1968,6 @@
+ 	pinctrl-1 = <&pcie_init_pins_mx>;
+ 	reset-gpios = <&gpiob 12 GPIO_ACTIVE_LOW>;
+-	status = "disabled";
++	max-link-speed = <1>;
++	status = "okay";
+ };
+ 
+--- a/CA35/DeviceTree/STM32MP257DAK3/u-boot/stm32mp257d-stm32mp257dak3-mx.dts
++++ b/CA35/DeviceTree/STM32MP257DAK3/u-boot/stm32mp257d-stm32mp257dak3-mx.dts
+@@ -717,7 +717,7 @@
+ 	pinctrl-0 = <&pcie_pins_mx>;
+ 	pinctrl-1 = <&pcie_init_pins_mx>;
+ 	pinctrl-2 = <&pcie_sleep_pins_mx>;
+-	status = "okay";
++	status = "disabled";
+ 
+ 	/* USER CODE BEGIN pcie_rc */
+ 	/* USER CODE END pcie_rc */
+--- a/CA35/DeviceTree/STM32MP257DAK3/optee-os/stm32mp257d-stm32mp257dak3-mx-rif.dtsi
++++ b/CA35/DeviceTree/STM32MP257DAK3/optee-os/stm32mp257d-stm32mp257dak3-mx-rif.dtsi
+@@ -273,7 +273,7 @@
+ 
+ &pcie_device {
+ 
+-	st,protreg = <RISAFPROT(RISAF_REG_ID(1), RIF_UNUSED, RIF_UNUSED, RIF_UNUSED, RIF_NSEC, RIF_ENC_DIS, RIF_BREN_EN)>;
++	st,protreg = <RISAFPROT(RISAF_REG_ID(1), RIF_CID1_BF, RIF_CID1_BF, RIF_UNUSED, RIF_NSEC, RIF_ENC_DIS, RIF_BREN_EN)>;
+ };
+ 
+ &risab1 {
