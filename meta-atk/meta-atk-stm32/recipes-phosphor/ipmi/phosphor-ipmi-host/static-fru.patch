@@ -1,11 +1,11 @@
-Subject: [PATCH] Only initialize FruDevice when using dynamic storage
+Subject: [PATCH] ATK IPMI FRU and recover corrupt channel settings
 
-The static storage handler already serves inventory-backed FRUs.
-Avoid querying the absent FruDevice service and registering duplicate
-FRU commands. Keep the other storage handlers unchanged.
+Recover missing or corrupt channel data from defaults using the existing
+atomic JSON writer, preserving corrupt data for diagnosis.
 
-Upstream-Status: Inappropriate [ATK static inventory configuration]
+Upstream-Status: Inappropriate [ATK board configuration]
 
+diff --git a/dbus-sdr/storagecommands.cpp b/dbus-sdr/storagecommands.cpp
 --- a/dbus-sdr/storagecommands.cpp
 +++ b/dbus-sdr/storagecommands.cpp
 @@ -1255,6 +1255,7 @@
@@ -16,11 +16,77 @@ Upstream-Status: Inappropriate [ATK static inventory configuration]
      createTimers();
      startMatch();
  
-@@ -1271,6 +1272,7 @@
-     ipmi::registerHandler(ipmi::prioOpenBmcBase, ipmi::netFnStorage,
+@@ -1272,6 +1273,8 @@
                            ipmi::storage::cmdWriteFruData,
                            ipmi::Privilege::Operator, ipmiStorageWriteFruData);
-+#endif
  
++#endif
++
      // <Get SEL Info>
      ipmi::registerHandler(ipmi::prioOpenBmcBase, ipmi::netFnStorage,
+                           ipmi::storage::cmdGetSelInfo, ipmi::Privilege::User,
+diff --git a/user_channel/channel_mgmt.cpp b/user_channel/channel_mgmt.cpp
+--- a/user_channel/channel_mgmt.cpp
++++ b/user_channel/channel_mgmt.cpp
+@@ -1394,19 +1394,51 @@
+         throw std::ios_base::failure("Failed to load channel configuration");
+     }
+ 
+-    /* Populate the channel persist data */
+-    if (readChannelPersistData() != 0)
+-    {
+-        // Copy default NV data to RW location
+-        std::filesystem::copy_file(channelAccessDefaultFilename,
+-                                   channelNvDataFilename);
+-
+-        // Load the channel access NV data
++    /* Recover missing or corrupt NV data without exposing a partial file. */
++    bool channelDataLoaded = false;
++    try
++    {
++        channelDataLoaded = readChannelPersistData() == 0;
++    }
++    catch (const std::exception& e)
++    {
++        lg2::error("Invalid NV channel access data: {MSG}", "MSG", e.what());
++    }
++
++    if (!channelDataLoaded)
++    {
++        std::error_code ec;
++        if (std::filesystem::exists(channelNvDataFilename, ec))
++        {
++            const auto backup = std::string(channelNvDataFilename) +
++                                ".corrupt." + std::to_string(getpid());
++            std::filesystem::rename(channelNvDataFilename, backup, ec);
++            if (ec)
++            {
++                lg2::error("Failed to preserve corrupt channel data: {MSG}",
++                           "MSG", ec.message());
++                throw std::ios_base::failure(
++                    "Failed to preserve corrupt channel access data");
++            }
++            lg2::error("Preserved corrupt channel access data as {FILE}",
++                       "FILE", backup);
++        }
++
++        Json defaults = readJsonFile(channelAccessDefaultFilename);
++        if (defaults == nullptr || defaults.is_discarded() ||
++            !defaults.is_object() ||
++            writeJsonFile(channelNvDataFilename, defaults) != 0)
++        {
++            lg2::error("Failed to restore default NV channel access data");
++            throw std::ios_base::failure(
++                "Failed to restore default channel access configuration");
++        }
++
+         if (readChannelPersistData() != 0)
+         {
+-            lg2::error("Failed to read channel access NV data");
++            lg2::error("Failed to read restored NV channel access data");
+             throw std::ios_base::failure(
+-                "Failed to read channel access NV configuration");
++                "Failed to read restored channel access configuration");
+         }
+     }
+ 
