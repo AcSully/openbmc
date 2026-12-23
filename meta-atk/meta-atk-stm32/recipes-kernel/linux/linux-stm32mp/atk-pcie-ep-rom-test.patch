@@ -1,0 +1,120 @@
+Subject: [PATCH] PCI: stm32: Probe a 128 KiB expansion ROM before LTSSM
+
+Compare unused BAR4 and ROM using the same single DBI2 mask write
+as the DesignWare endpoint driver. Disable BAR4 again before LTSSM.
+Test the candidate DBI2 mask on the ATK VGA function after EPF setup.
+Clear the test address before the host sees the endpoint. Only retain
+the size mask on an exact match. This is a sizing experiment on a Linux
+test host, without ROM contents, iATU mapping or firmware execution.
+
+Upstream-Status: Inappropriate [ATK board diagnostic]
+
+--- a/drivers/pci/controller/dwc/pcie-stm32-ep.c
++++ b/drivers/pci/controller/dwc/pcie-stm32-ep.c
+@@ -7,6 +7,9 @@
+  */
+ 
+ #include <linux/clk.h>
++#include <linux/io.h>
++#include <linux/pci_regs.h>
++#include <linux/sizes.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/module.h>
+ #include <linux/of_platform.h>
+@@ -193,6 +196,88 @@
+ 	stm32_pcie->link_status &= ~STM32_PCIE_EP_LINK_ENABLED;
+ }
+ 
++/*
++ * ATK lab only: test ROM sizing without enabling address decoding.
++ * No ROM image or inbound mapping is installed by this experiment.
++ */
++static void atk_test_mask(struct dw_pcie *pci, u32 offset, u32 mask)
++{
++	void __iomem *reg = pci->dbi_base2 + offset;
++
++	/* STM32 uses a separate, directly mapped DBI2 aperture. */
++	dw_pcie_dbi_ro_wr_en(pci);
++	writel(mask, reg);
++	dw_pcie_dbi_ro_wr_dis(pci);
++}
++
++/* Use the same DBI2 write and aligned DBI probe as the ROM test. */
++static void atk_bar4_control(struct dw_pcie *pci)
++{
++	const u32 bar = PCI_BASE_ADDRESS_4;
++	u32 probe, cleared;
++
++	/* The ATK VGA function uses only BAR0 and BAR2. */
++	if (pci->ep.epf_bar[BAR_4] || pci->ep.epf_bar[BAR_5] ||
++	    dw_pcie_readl_dbi(pci, bar) ||
++	    dw_pcie_readl_dbi(pci, PCI_BASE_ADDRESS_3)) {
++		dev_warn(pci->dev, "ATK ROM: BAR4 control skipped (busy)\n");
++		return;
++	}
++
++	atk_test_mask(pci, bar, SZ_128K - 1);
++	dw_pcie_writel_dbi(pci, bar, PCI_ROM_ADDRESS_MASK);
++	probe = dw_pcie_readl_dbi(pci, bar);
++	dw_pcie_writel_dbi(pci, bar, 0);
++
++	/* Remove the temporary mask, then verify BAR4 ignores writes. */
++	atk_test_mask(pci, bar, 0);
++	dw_pcie_writel_dbi(pci, bar, PCI_ROM_ADDRESS_MASK);
++	cleared = dw_pcie_readl_dbi(pci, bar);
++	dw_pcie_writel_dbi(pci, bar, 0);
++	if (cleared)
++		dw_pcie_ep_reset_bar(pci, BAR_4);
++
++	dev_info(pci->dev, "ATK ROM: BAR4 control=%#010x cleared=%#010x\n",
++		 probe, cleared);
++}
++
++static void atk_rom_probe(struct dw_pcie *pci)
++{
++	const u32 expected = ~(SZ_128K - 1U);
++	u32 initial, probe, final;
++
++	if (!pci->dbi_base2 ||
++	    dw_pcie_readl_dbi(pci, PCI_VENDOR_ID) != 0x11111234) {
++		dev_warn(pci->dev, "ATK ROM: missing DBI2 or VGA function, skipping\n");
++		return;
++	}
++
++	initial = dw_pcie_readl_dbi(pci, PCI_ROM_ADDRESS);
++	if (initial || (dw_pcie_readl_dbi(pci, PCIE_MISC_CONTROL_1_OFF) &
++			PCIE_DBI_RO_WR_EN)) {
++		dev_warn(pci->dev, "ATK ROM: unexpected DBI state, ROM=%#010x, skipping\n",
++			 initial);
++		return;
++	}
++
++	atk_bar4_control(pci);
++	atk_test_mask(pci, PCI_ROM_ADDRESS, SZ_128K - 1);
++	dw_pcie_writel_dbi(pci, PCI_ROM_ADDRESS, PCI_ROM_ADDRESS_MASK);
++	probe = dw_pcie_readl_dbi(pci, PCI_ROM_ADDRESS);
++	dw_pcie_writel_dbi(pci, PCI_ROM_ADDRESS, 0);
++	final = dw_pcie_readl_dbi(pci, PCI_ROM_ADDRESS);
++
++	if (probe != expected || final) {
++		atk_test_mask(pci, PCI_ROM_ADDRESS, 0);
++		dev_warn(pci->dev, "ATK ROM: probe=%#010x expected=%#010x final=%#010x, mask disabled\n",
++			 probe, expected, final);
++		return;
++	}
++
++	dev_info(pci->dev, "ATK ROM: probe=%#010x, 128 KiB, decode off, awaiting host enumeration\n",
++		 probe);
++}
++
+ static void stm32_pcie_perst_deassert(struct dw_pcie *pci)
+ {
+ 	struct stm32_pcie *stm32_pcie = to_stm32_pcie(pci);
+@@ -227,6 +312,7 @@
+ 	 */
+ 	stm32_pcie_ep_init(ep);
+ 	dw_pcie_ep_init_notify(ep);
++	atk_rom_probe(pci);
+ 
+ 	/* Enable link training */
+ 	regmap_update_bits(stm32_pcie->regmap, SYSCFG_PCIECR,

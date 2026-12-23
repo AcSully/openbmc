@@ -1,0 +1,124 @@
+Subject: [PATCH] PCI: stm32: Balance endpoint PHY references across PERST#
+
+The probe and PERST# release paths each take a PHY reference. A single
+phy_exit() on assertion then leaves init_count at one, skipping the
+ComboPHY exit and PLL initialization on subsequent host resets.
+
+Keep one core clock and runtime PM reference from probe to remove for
+DBI access. Share one PHY reference between probe and the first link
+setup, and drop it when the host asserts reset.
+
+Upstream-Status: Pending
+
+--- a/drivers/pci/controller/dwc/pcie-stm32-ep.c
++++ b/drivers/pci/controller/dwc/pcie-stm32-ep.c
+@@ -26,6 +26,7 @@
+ 	struct regmap *regmap;
+ 	struct reset_control *rst;
+ 	struct phy *phy;
++	bool phy_initialized;
+ 	struct clk *clk;
+ 	struct gpio_desc *reset_gpio;
+ 	int link_status;
+@@ -117,17 +118,48 @@
+ 	.stop_link = stm32_pcie_stop_link,
+ };
+ 
++/*
++ * Probe needs the PHY for initial setup. Reuse that reference on the
++ * first PERST# release so subsequent resets reach the PHY provider.
++ */
++static int stm32_pcie_init_phy(struct stm32_pcie *stm32_pcie)
++{
++	int ret;
++
++	if (stm32_pcie->phy_initialized)
++		return 0;
++
++	ret = phy_init(stm32_pcie->phy);
++	if (!ret)
++		stm32_pcie->phy_initialized = true;
++
++	return ret;
++}
++
++static void stm32_pcie_exit_phy(struct stm32_pcie *stm32_pcie)
++{
++	if (!stm32_pcie->phy_initialized)
++		return;
++
++	if (phy_exit(stm32_pcie->phy)) {
++		dev_err(stm32_pcie->pci->dev, "Failed to exit PCIe PHY\n");
++		return;
++	}
++
++	stm32_pcie->phy_initialized = false;
++}
++
+ static int stm32_pcie_enable_resources(struct stm32_pcie *stm32_pcie)
+ {
+ 	int ret;
+ 
+-	ret = phy_init(stm32_pcie->phy);
++	ret = stm32_pcie_init_phy(stm32_pcie);
+ 	if (ret)
+ 		return ret;
+ 
+ 	ret = clk_prepare_enable(stm32_pcie->clk);
+ 	if (ret)
+-		phy_exit(stm32_pcie->phy);
++		stm32_pcie_exit_phy(stm32_pcie);
+ 
+ 	return ret;
+ }
+@@ -135,8 +167,7 @@
+ static void stm32_pcie_disable_resources(struct stm32_pcie *stm32_pcie)
+ {
+ 	clk_disable_unprepare(stm32_pcie->clk);
+-
+-	phy_exit(stm32_pcie->phy);
++	stm32_pcie_exit_phy(stm32_pcie);
+ }
+ 
+ static void stm32_pcie_perst_assert(struct dw_pcie *pci)
+@@ -156,9 +187,8 @@
+ 
+ 	dw_pcie_ep_deinit_notify(ep);
+ 
+-	stm32_pcie_disable_resources(stm32_pcie);
+-
+-	pm_runtime_put_sync(dev);
++	/* Keep the probe-time core clock and PM reference for DBI access. */
++	stm32_pcie_exit_phy(stm32_pcie);
+ 
+ 	stm32_pcie->link_status &= ~STM32_PCIE_EP_LINK_ENABLED;
+ }
+@@ -177,24 +207,16 @@
+ 
+ 	dev_dbg(dev, "PERST de-asserted by host. Starting link training\n");
+ 
+-	ret = pm_runtime_resume_and_get(dev);
+-	if (ret < 0) {
+-		dev_err(dev, "pm runtime resume failed: %d\n", ret);
+-		return;
+-	}
+-
+-	ret = stm32_pcie_enable_resources(stm32_pcie);
+-	if (ret) {
+-		dev_err(dev, "Failed to enable resources: %d\n", ret);
+-		pm_runtime_put_sync(dev);
++	ret = stm32_pcie_init_phy(stm32_pcie);
++	if (ret) {
++		dev_err(dev, "Failed to initialize PCIe PHY: %d\n", ret);
+ 		return;
+ 	}
+ 
+ 	ret = dw_pcie_ep_init_complete(ep);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to complete initialization: %d\n", ret);
+-		stm32_pcie_disable_resources(stm32_pcie);
+-		pm_runtime_put_sync(dev);
++		stm32_pcie_exit_phy(stm32_pcie);
+ 		return;
+ 	}
+ 

@@ -1,0 +1,43 @@
+Subject: [PATCH] PCI: stm32: Compare ROM mask writes without RO override after zero probe
+
+Apply after atk-pcie-ep-rom-test.patch. B is diagnostic only.
+Upstream-Status: Inappropriate [ATK board diagnostic]
+
+--- a/drivers/pci/controller/dwc/pcie-stm32-ep.c
++++ b/drivers/pci/controller/dwc/pcie-stm32-ep.c
+@@ -267,6 +267,35 @@
+ 	dw_pcie_writel_dbi(pci, PCI_ROM_ADDRESS, 0);
+ 	final = dw_pcie_readl_dbi(pci, PCI_ROM_ADDRESS);
+ 
++	/* Only retry the known all-zero failure, before LTSSM. */
++	if (!probe && !final) {
++		void __iomem *rom = pci->dbi_base2 + PCI_ROM_ADDRESS;
++		u32 misc;
++
++		/* Restore the same disabled mask used after a failed probe. */
++		atk_test_mask(pci, PCI_ROM_ADDRESS, 0);
++		misc = dw_pcie_readl_dbi(pci, PCIE_MISC_CONTROL_1_OFF);
++		if (misc & PCIE_DBI_RO_WR_EN) {
++			dev_warn(pci->dev, "ATK ROM: RO write still enabled, skip B\n");
++			return;
++		}
++
++		/* B: same 128 KiB mask, without the DBI RO override. */
++		writel(SZ_128K - 1, rom);
++		dw_pcie_readl_dbi(pci, PCI_ROM_ADDRESS);
++		dw_pcie_writel_dbi(pci, PCI_ROM_ADDRESS, PCI_ROM_ADDRESS_MASK);
++		probe = dw_pcie_readl_dbi(pci, PCI_ROM_ADDRESS);
++		dw_pcie_writel_dbi(pci, PCI_ROM_ADDRESS, 0);
++		final = dw_pcie_readl_dbi(pci, PCI_ROM_ADDRESS);
++		writel(0, rom);
++		dw_pcie_readl_dbi(pci, PCI_ROM_ADDRESS);
++		atk_test_mask(pci, PCI_ROM_ADDRESS, 0);
++		dev_info(pci->dev,
++			 "ATK ROM: A=0 B(ro_off)=%#010x final=%#010x cleanup requested\n",
++			 probe, final);
++		return;
++	}
++
+ 	if (probe != expected || final) {
+ 		atk_test_mask(pci, PCI_ROM_ADDRESS, 0);
+ 		dev_warn(pci->dev, "ATK ROM: probe=%#010x expected=%#010x final=%#010x, mask disabled\n",

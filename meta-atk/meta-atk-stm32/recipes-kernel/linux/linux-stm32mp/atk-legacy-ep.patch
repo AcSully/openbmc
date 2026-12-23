@@ -1,0 +1,18 @@
+Subject: [PATCH] PCI: stm32: select Legacy Endpoint for the ATK VGA experiment
+
+Select DEVICE_TYPE 0001 before link training (RM0457 section 25.2.67).
+This does not implement legacy VGA decoding.
+
+Upstream-Status: Inappropriate [board experiment]
+
+--- a/drivers/pci/controller/dwc/pcie-stm32-ep.c
++++ b/drivers/pci/controller/dwc/pcie-stm32-ep.c
+@@ -238,7 +238,7 @@
+ 
+ 	ret = regmap_update_bits(stm32_pcie->regmap, SYSCFG_PCIECR,
+ 				 STM32MP25_PCIECR_TYPE_MASK,
+-				 STM32MP25_PCIECR_EP);
++				 BIT(8)); /* DEVICE_TYPE: Legacy PCI Express Endpoint */
+ 	if (ret)
+ 		return ret;
+ 

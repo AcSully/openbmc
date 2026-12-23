@@ -1,0 +1,17 @@
+[Unit]
+Description=ATK read-only PCIe display for OpenBMC KVM
+After=atk-pcie-ep.service
+Conflicts=obmc-ikvm.service
+
+[Service]
+ExecStart=/usr/bin/atk-vga-preview --kvm
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET
+
+[Install]
+WantedBy=multi-user.target

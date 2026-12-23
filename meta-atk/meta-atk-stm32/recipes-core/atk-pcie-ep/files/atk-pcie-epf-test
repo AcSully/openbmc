@@ -1,0 +1,77 @@
+#!/bin/sh
+set -eu
+
+root=/sys/kernel/config/pci_ep
+ctrl=$root/controllers/48400000.pcie-ep
+case "${0##*/}" in
+    atk-pcie-epf-vga)
+        module=pci-epf-atk-vga
+        name=atk_vga
+        vendor=0x1234
+        device=0x1111
+        ;;
+    *)
+        module=pci-epf-test
+        name=atk_test
+        vendor=0x104a
+        device=0xccff
+        ;;
+esac
+func=$root/functions/$(echo "$module" | tr - _)/$name
+link=$ctrl/$name
+
+fail() {
+    echo "ATK $name: $*" >&2
+    exit 1
+}
+
+[ -f "$ctrl/start" ] || fail "controller unavailable: $ctrl"
+modprobe "$module"
+started=$(cat "$ctrl/start")
+for entry in "$ctrl"/*; do
+    [ -L "$entry" ] || continue
+    [ "$entry" = "$link" ] && [ "$(readlink -f "$entry")" = "$func" ] ||
+        fail "another function is bound: $entry"
+done
+
+created=0
+linked=0
+cleanup() {
+    if [ "$linked" = 1 ]; then
+        rm "$link" || return 1
+    fi
+    if [ "$created" = 1 ]; then
+        rmdir "$func"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+if [ ! -L "$link" ]; then
+    [ "$started" = 0 ] || fail "controller already in use"
+    mkdir "$func" || fail "cannot reserve $func"
+    created=1
+    if [ "$name" = atk_test ]; then
+        echo "$vendor" > "$func/vendorid"
+        echo "$device" > "$func/deviceid"
+        echo 16 > "$func/msi_interrupts"
+    fi
+fi
+
+[ "$(cat "$func/vendorid")" = "$vendor" ] &&
+    [ "$(cat "$func/deviceid")" = "$device" ] ||
+    fail "unexpected function ID"
+if [ "$name" = atk_test ]; then
+    [ "$(cat "$func/msi_interrupts")" = 16 ] || fail "unexpected MSI count"
+fi
+
+if [ ! -L "$link" ]; then
+    ln -s "$func" "$link"
+    linked=1
+fi
+if [ "$started" = 0 ]; then
+    echo 1 > "$ctrl/start"
+fi
+trap - EXIT HUP INT TERM
+[ "$(cat "$ctrl/start")" = 1 ] || fail "controller did not start"
+echo "ATK $name started ($vendor:$device). Host enumeration pending verification."

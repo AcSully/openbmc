@@ -1,0 +1,33 @@
+Subject: [PATCH] PCI: stm32: Restore endpoint BAR masks after PERST#
+
+The initial DesignWare probe clears the default BARs only once. After
+a host reset the ATK display sometimes advertises four extra regions.
+Repeat the reset before core_init callbacks reprogram the active BARs.
+Stop at BAR5: the next DWORD is the CardBus CIS pointer, not a BAR.
+
+Upstream-Status: Pending
+
+--- a/drivers/pci/controller/dwc/pcie-stm32-ep.c
++++ b/drivers/pci/controller/dwc/pcie-stm32-ep.c
+@@ -43,7 +43,7 @@
+ 	struct dw_pcie *pci = to_dw_pcie_from_ep(ep);
+ 	enum pci_barno bar;
+ 
+-	for (bar = BAR_0; bar <= PCI_STD_NUM_BARS; bar++)
++	for (bar = BAR_0; bar < PCI_STD_NUM_BARS; bar++)
+ 		dw_pcie_ep_reset_bar(pci, bar);
+ }
+ 
+@@ -220,6 +220,12 @@
+ 		return;
+ 	}
+ 
++	/*
++	 * PERST# can restore the hardware BAR masks. Clear all six BARs
++	 * before the function drivers program the ones they actually use.
++	 * Keep LTSSM disabled until the header and mappings are ready.
++	 */
++	stm32_pcie_ep_init(ep);
+ 	dw_pcie_ep_init_notify(ep);
+ 
+ 	/* Enable link training */

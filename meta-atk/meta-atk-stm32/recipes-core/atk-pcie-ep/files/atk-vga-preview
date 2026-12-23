@@ -1,0 +1,412 @@
+#!/usr/bin/python3
+"""Loopback-only, read-only preview of one ATK PCIe display function."""
+import os
+import select
+import socket
+import struct
+import subprocess
+import threading
+import sys
+import time
+
+PAGE = b"""<!doctype html><meta charset="utf-8"><title>ATK PCIe display</title>
+<style>body{background:#101923;color:#edf4ff;font:16px system-ui;max-width:1100px;margin:4vh auto}
+canvas{max-width:100%;max-height:80vh;background:#050709}p{color:#8cdec5}</style>
+<h2>ATK / PCIe framebuffer</h2><p id="status">Waiting for Host</p><canvas hidden></canvas>
+<script>
+const screenView=document.querySelector('canvas'),label=document.querySelector('p');
+let start=performance.now(),frames=0,fps='...',im;
+async function refresh(){
+ try {
+  const r=await fetch('/frame',{cache:'no-store'});
+  if(!r.ok)throw Error(await r.text());
+  const buf=await r.arrayBuffer(),v=new DataView(buf);
+  const w=v.getUint16(0,true),h=v.getUint16(2,true),b=v.getUint16(4,true);
+  if(screenView.width!==w||screenView.height!==h){screenView.width=w;screenView.height=h;}
+  const ctx=screenView.getContext('2d');
+  if(!im||im.width!==w||im.height!==h)im=ctx.createImageData(w,h);
+  const d=im.data;
+  for(let i=0,j=6;i<d.length;i+=4,j+=b/8){
+    if(b===32){d[i]=v.getUint8(j+2);d[i+1]=v.getUint8(j+1);d[i+2]=v.getUint8(j);}
+    else {const c=v.getUint16(j,true);d[i]=(c>>11)*255/31;d[i+1]=((c>>5)&63)*255/63;d[i+2]=(c&31)*255/31;}
+    d[i+3]=255;
+  }
+  ctx.putImageData(im,0,0);screenView.hidden=false;
+  const now=performance.now();
+  frames++;
+  if(now-start>=1000){fps=(1000*frames/(now-start)).toFixed(1);frames=0;start=now;}
+  label.textContent=w+' x '+h+' / '+b+' bpp / PCIe BAR0 / '+fps+' fps';
+ }catch(e){
+  if(e.message!=='Host is switching modes')screenView.hidden=true;
+  label.textContent=e.message;
+ }
+ setTimeout(refresh,screenView.hidden?250:50);
+}
+refresh()</script>"""
+
+
+def registers(root):
+    with open(os.path.join(root, 'dispi'), 'rb', buffering=0) as f:
+        f.seek(0x500)
+        return struct.unpack('<11H', f.read(22))
+
+
+class ModeChanged(ValueError):
+    pass
+
+
+def snapshot(root):
+    mode = registers(root)
+    _, w, h, bpp, enabled, _, stride, _, x, y, _ = mode
+    if not enabled & 1:
+        raise ValueError('Waiting for Host display mode')
+    if bpp not in (16, 32) or not (0 < w <= 4096 and 0 < h <= 4096):
+        raise ValueError('Unsupported pixel format or resolution')
+    stride = stride or w
+    step = bpp // 8
+    end = ((y + h - 1) * stride + x + w) * step
+    # bochs_hw_setbase splits the linear VRAM offset into quotient and
+    # remainder. A page-aligned framebuffer need not start on a row.
+    if x >= stride or w > stride or end > 16 * 1024 * 1024:
+        raise ValueError('Mode exceeds BAR0')
+    out = bytearray(struct.pack('<3H', w, h, bpp))
+    with open(os.path.join(root, 'vram'), 'rb') as f:
+        # Bochs changes the viewport via VIRT_WIDTH and X/Y_OFFSET.
+        # A packed viewport can be read in one buffered operation.
+        rows = h if stride == w else 1
+        size = rows * w * step
+        for row in range(y, y + h, rows):
+            f.seek((row * stride + x) * step)
+            line = f.read(size)
+            if len(line) != size:
+                raise ValueError('Incomplete frame')
+            out.extend(line)
+    if mode != registers(root):
+        raise ModeChanged('Host is switching modes')
+    return out
+
+
+def frame():
+    base = '/sys/bus/pci-epf/devices'
+    for name in os.listdir(base):
+        path = os.path.join(base, name)
+        if (name.startswith('pci_epf_atk_vga.') and
+                os.path.isfile(os.path.join(path, 'vram')) and
+                os.path.isfile(os.path.join(path, 'dispi'))):
+            try:
+                return snapshot(path)
+            except ModeChanged:
+                return snapshot(path)
+    raise ValueError('Waiting for PCIe display function')
+
+
+def serve():
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(('127.0.0.1', 8090))
+        server.listen(4)
+        while True:
+            conn, _ = server.accept()
+            with conn:
+                conn.settimeout(3)
+                try:
+                    path = conn.recv(4096).split()[:2]
+                    status, mime = '200 OK', 'text/html'
+                    if path == [b'GET', b'/']:
+                        body = PAGE
+                    elif path == [b'GET', b'/frame']:
+                        try:
+                            body, mime = frame(), 'application/octet-stream'
+                        except (ValueError, OSError, struct.error) as e:
+                            status, mime, body = '503 Waiting', 'text/plain', str(e).encode()
+                    else:
+                        status, body = '404 Missing', b''
+                    conn.sendall((f'HTTP/1.0 {status}\r\nContent-Type: {mime}\r\n'
+                                  f'Content-Length: {len(body)}\r\nCache-Control: no-store\r\n'
+                                  'X-Frame-Options: DENY\r\nCross-Origin-Resource-Policy: same-origin\r\n\r\n').encode())
+                    conn.sendall(body)
+                except OSError:
+                    pass
+
+
+def capture():
+    try:
+        data = frame()
+    except (OSError, ValueError, struct.error):
+        return None
+    return (*struct.unpack_from('<3H', data), memoryview(data)[6:])
+
+
+def rgb32(pixels, depth, shifts):
+    # RFB true colour, little endian. noVNC requests R,G,B,X.
+    out = bytearray(len(pixels) * (32 // depth))
+    if depth == 32:
+        for src, shift in zip((2, 1, 0), shifts):
+            out[shift // 8::4] = pixels[src::4].tobytes()
+    else:
+        for i, (p,) in enumerate(struct.iter_unpack('<H', pixels)):
+            r, g, b = (p >> 11) * 255 // 31, ((p >> 5) & 63) * 255 // 63, (p & 31) * 255 // 31
+            struct.pack_into('<I', out, i * 4,
+                             r << shifts[0] | g << shifts[1] | b << shifts[2])
+    return out
+
+
+def encoder():
+    base = '/sys/class/video4linux'
+    try:
+        for node in os.listdir(base):
+            with open(os.path.join(base, node, 'name')) as f:
+                if f.read().strip() == 'st,stm32mp25-venc-enc':
+                    return '/dev/' + node
+    except OSError:
+        pass
+    return None
+
+
+class Encoder:
+    """Serialize access to one demand-driven VENC context across viewers."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.process = None
+        self.users = 0
+        self.cached = None
+        self.stamp = 0
+
+    def stop(self):
+        p, self.process = self.process, None
+        self.cached = None
+        if p is not None:
+            p.stdin.close()
+            p.stdout.close()
+            try:
+                p.wait(timeout=0.3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+    def read(self, n, deadline):
+        fd = self.process.stdout.fileno()
+        data = bytearray()
+        while len(data) < n:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                raise TimeoutError('VENC timeout')
+            part = os.read(fd, n - len(data))
+            if not part:
+                raise EOFError
+            data.extend(part)
+        return bytes(data)
+
+    def frame(self, device):
+        with self.lock:
+            now = time.monotonic()
+            if self.cached and now - self.stamp < 0.016:
+                return self.cached
+            try:
+                if self.process is None:
+                    self.process = subprocess.Popen(
+                        ['/usr/bin/atk-vga-jpeg', device, '--stream'],
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+                self.process.stdin.write(b'F')
+                size, = struct.unpack('<I', self.read(4, now + 3))
+                if not 0 < size < 1 << 22:
+                    raise EOFError
+                self.cached = self.read(size, now + 3)
+                self.stamp = now
+                return self.cached
+            except (OSError, EOFError):
+                self.stop()
+                return None
+
+
+venc = Encoder()
+
+
+def tight_frame(device, w, h):
+    data = venc.frame(device)
+    if not data:
+        return None
+    # Baseline JPEG SOF0 must match the negotiated RFB desktop.
+    pos = data.find(b'\xff\xc0')
+    if (not data.startswith(b'\xff\xd8') or
+            not data.endswith(b'\xff\xd9') or pos < 0 or
+            data[pos+5:pos+9] != struct.pack('>HH', h, w) or len(data) >= 1 << 22):
+        return None
+    # Tight JPEG uses two 7-bit groups and a final 8-bit group.
+    n = len(data)
+    prefix = bytearray([0x90])
+    for _ in range(2):
+        if n < 128:
+            break
+        prefix.append(128 | (n & 127))
+        n >>= 7
+    prefix.append(n)
+    return struct.pack('>BBH4Hi', 0, 0, 1, 0, 0, w, h, 7) + prefix + data
+
+
+def session(conn):
+    def receive(fmt):
+        size = struct.calcsize(fmt)
+        data = stream.read(size)
+        if len(data) != size:
+            raise EOFError
+        return struct.unpack(fmt, data)
+
+    with conn.makefile('rb') as stream:
+        conn.settimeout(10)
+        conn.sendall(b'RFB 003.008\n')
+        if receive('12s')[0] != b'RFB 003.008\n':
+            return
+        # Authentication is handled by bmcweb on /kvm/0.
+        conn.sendall(bytes((1, 1)))
+        if receive('B')[0] != 1:
+            return
+        conn.sendall(bytes(4))
+        receive('B')
+        initial = capture()
+        w, h = initial[:2] if initial else (1024, 768)
+        del initial
+        shifts = (16, 8, 0)
+        name = b'ATK PCIe display'
+        conn.sendall(struct.pack('>HH4B3H3B3xI', w, h, 32, 24, 0, 1,
+                                 255, 255, 255, *shifts, len(name)) + name)
+        resize = False
+        tight = False
+        device = None
+        retry = deadline = 0
+        failures = 0
+        pending = None
+        previous = None
+        last_sent = 0
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        conn.settimeout(60)
+        while True:
+            kind, = receive('B')
+            if kind == 0:
+                fmt = receive('>3x4B3H3B3x')
+                if fmt[:7] != (32, 24, 0, 1, 255, 255, 255) or sorted(fmt[7:]) != [0, 8, 16]:
+                    return
+                shifts = fmt[7:]
+            elif kind == 2:
+                count, = receive('>xH')
+                if count > 256:
+                    return
+                encodings = receive('>%di' % count)
+                resize = -223 in encodings
+                tight = 7 in encodings
+            elif kind == 3:
+                incremental, x, y, width, height = receive('>B4H')
+                if (incremental or failures or pending) and deadline > time.monotonic():
+                    time.sleep(max(0, deadline - time.monotonic()))
+                now = time.monotonic()
+                deadline = now + 1 / 30
+                if tight and (x, y, width, height) == (0, 0, w, h) and now >= retry:
+                    device = device or encoder()
+                    packet = tight_frame(device, w, h) if device else None
+                    if packet:
+                        failures = 0
+                        pending = None
+                        if incremental and packet == previous and now - last_sent < 1:
+                            conn.sendall(bytes(4))
+                            continue
+                        previous = packet
+                        last_sent = now
+                        conn.sendall(packet)
+                        continue
+                    failures += 1
+                    # A page flip can invalidate an otherwise good JPEG.
+                    # Keep the client's last frame and retry on the next tick.
+                    if device and failures < 3:
+                        conn.sendall(bytes(4))
+                        continue
+                    device = None
+                    retry = now + 0.25
+                previous = None
+                deadline = now + 0.1
+                current = capture()
+                if current is None:
+                    pending = None
+                    failures = max(1, failures)
+                    conn.sendall(bytes(4))
+                    continue
+                nw, nh, depth, pixels = current
+                if (nw, nh) != (w, h):
+                    if pending != (nw, nh):
+                        pending = (nw, nh)
+                        conn.sendall(bytes(4))
+                        continue
+                    if not resize:
+                        return
+                    w, h = nw, nh
+                    pending = None
+                    failures = retry = 0
+                    conn.sendall(struct.pack('>BBH4Hi', 0, 0, 1, 0, 0, w, h, -223))
+                    continue
+                pending = None
+                width, height = min(width, w - x), min(height, h - y)
+                if width <= 0 or height <= 0:
+                    return
+                if (width, height) != (w, h):
+                    step = depth // 8
+                    pixels = memoryview(b''.join(
+                        pixels[(row*w+x)*step:(row*w+x+width)*step]
+                        for row in range(y, y+height)))
+                # Bound raw rectangles when scanout is outside VENC's viewport.
+                rows = max(1, 32768 // (width * 4))
+                conn.sendall(struct.pack('>BBH', 0, 0, (height + rows - 1) // rows))
+                pixels = memoryview(pixels)
+                pitch = width * (depth // 8)
+                for row in range(0, height, rows):
+                    lines = min(rows, height - row)
+                    part = pixels[row*pitch:(row+lines)*pitch]
+                    conn.sendall(struct.pack('>4Hi', x, y + row, width, lines, 0)
+                                 + rgb32(part, depth, shifts))
+                    time.sleep(0.003)
+            elif kind == 4:
+                receive('7x')
+            elif kind == 5:
+                receive('5x')
+            elif kind == 6:
+                length, = receive('>3xI')
+                if length > 65536:
+                    return
+                receive('%dx' % length)
+            else:
+                return
+
+
+def kvm():
+    slots = threading.BoundedSemaphore(2)
+
+    def serve_client(conn):
+        with venc.lock:
+            venc.users += 1
+        try:
+            with conn:
+                session(conn)
+        except (OSError, EOFError, struct.error):
+            pass
+        finally:
+            with venc.lock:
+                venc.users -= 1
+                if not venc.users:
+                    venc.stop()
+            slots.release()
+
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(('127.0.0.1', 5900))
+        server.listen(1)
+        while True:
+            conn, _ = server.accept()
+            if not slots.acquire(blocking=False):
+                conn.close()
+                continue
+            threading.Thread(target=serve_client, args=(conn,), daemon=True).start()
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--kvm']:
+        kvm()
+    else:
+        serve()

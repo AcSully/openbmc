@@ -14,6 +14,17 @@ LINUX_TARBASE = "linux-${LINUX_VERSION}${LINUX_SUBVERSION}"
 # "deferred probe pending" (panel "alientek,mipi-lcd" has no bound driver).
 KERNEL_DEFCONFIG = "stm32mp257_defconfig"
 
+SRC_URI:append = " ${@oe.utils.conditional('ATK_LEGACY_VGA_ACTIVE', '1', 'file://atk-legacy-ep.patch', '', d)}"
+
+SRC_URI:append = " file://atk-pcie-ep-perst-phy.patch"
+SRC_URI:append = " file://atk-pcie-ep-reset-bars.patch"
+
+# Lab only: size the VGA expansion ROM before link training (no ROM data).
+ATK_PCIE_ROM_TEST ?= "0"
+SRC_URI:append = " ${@'file://atk-pcie-ep-rom-test.patch' if all(d.getVar(k) == '1' for k in ('ATK_PCIE_EP', 'ATK_PCIE_EPF_VGA', 'ATK_PCIE_ROM_TEST')) else ''}"
+ATK_PCIE_ROM_RO_OFF ?= "0"
+SRC_URI:append = " ${@'file://atk-pcie-ep-rom-ro-off.patch' if all(d.getVar(k) == '1' for k in ('ATK_PCIE_EP', 'ATK_PCIE_EPF_VGA', 'ATK_PCIE_ROM_TEST', 'ATK_PCIE_ROM_RO_OFF')) else ''}"
+
 SRC_URI += " \
     file://${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/0001-stm32mp257-custom-changes-panel-es8388-motorcomm-fus.patch \
 	file://${LINUX_VERSION}/${LINUX_VERSION}${LINUX_SUBVERSION}/0002-update-stm32mp257_defconfig.patch \

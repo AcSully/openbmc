@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+
+dev=48400000.pcie-ep
+device=/sys/bus/platform/devices/$dev
+driver=/sys/bus/platform/drivers/stm32-ep-pcie
+
+modprobe phy-stm32-combophy
+configure_endpoint() {
+    echo "PCIe EP controller bound"
+    if [ -x /usr/bin/atk-pcie-epf-vga ]; then
+        modprobe hantro-vpu || echo "VENC unavailable, continuing with VGA only" >&2
+        exec /usr/bin/atk-pcie-epf-vga
+    elif [ -x /usr/bin/atk-pcie-epf-test ]; then
+        exec /usr/bin/atk-pcie-epf-test
+    fi
+    exit 0
+}
+if [ -L "$device/driver" ]; then
+    configure_endpoint
+fi
+# PB12 is active-low PERST#. Release the GPIO before the EP driver probes.
+set -- $(gpiofind PB12)
+[ "$#" -eq 2 ] || exit 1
+delay=1
+echo "Waiting for PCIe PERST# release (PB12)"
+while [ ! -L "$device/driver" ]; do
+    level=$(gpioget "$1" "$2") || { [ -L "$device/driver" ] && break; exit 1; }
+    if [ "$level" = 0 ]; then
+        delay=1
+        sleep 1
+        continue
+    fi
+
+    if [ -d "$driver" ]; then
+        echo "$dev" > "$driver/bind" || :
+    else
+        modprobe pcie-stm32-ep
+    fi
+    [ -L "$device/driver" ] && break
+    echo "PCIe EP unbound, retry in ${delay}s"
+    sleep "$delay"
+    delay=$((delay * 2))
+    [ "$delay" -le 300 ] || delay=300
+done
+configure_endpoint

@@ -1,0 +1,15 @@
+[Unit]
+Description=ATK STM32 PCIe endpoint initialization
+ConditionPathExists=/sys/bus/platform/devices/48400000.pcie-ep
+
+RequiresMountsFor=/sys/kernel/config
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/atk-pcie-ep
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

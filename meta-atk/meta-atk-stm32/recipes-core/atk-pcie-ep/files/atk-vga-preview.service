@@ -1,0 +1,16 @@
+[Unit]
+Description=ATK PCIe framebuffer preview on loopback
+After=atk-pcie-ep.service
+
+[Service]
+ExecStart=/usr/bin/atk-vga-preview
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
