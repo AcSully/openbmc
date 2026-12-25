@@ -13,6 +13,8 @@ LINUX_TARBASE = "linux-${LINUX_VERSION}${LINUX_SUBVERSION}"
 # patches have no effect and 48010000.display-controller stays stuck in
 # "deferred probe pending" (panel "alientek,mipi-lcd" has no bound driver).
 KERNEL_DEFCONFIG = "stm32mp257_defconfig"
+SRC_URI:append:atk-stm32mp257d = " ${@oe.utils.conditional('ATK_PCIE_EPF_VGA', '1', 'file://atk-kvm-hid.config', '', d)}"
+KERNEL_CONFIG_FRAGMENTS:append:atk-stm32mp257d = " ${@oe.utils.conditional('ATK_PCIE_EPF_VGA', '1', d.getVar('UNPACKDIR') + '/atk-kvm-hid.config', '', d)}"
 
 SRC_URI:append = " ${@oe.utils.conditional('ATK_LEGACY_VGA_ACTIVE', '1', 'file://atk-legacy-ep.patch', '', d)}"
 

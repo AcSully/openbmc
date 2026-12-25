@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Loopback-only, read-only preview of one ATK PCIe display function."""
+"""Loopback PCIe display preview and KVM with optional USB input."""
 import os
 import select
 import socket
@@ -244,7 +244,83 @@ def tight_frame(device, w, h):
     return struct.pack('>BBH4Hi', 0, 0, 1, 0, 0, w, h, 7) + prefix + data
 
 
-def session(conn):
+# RFB sends X11 keysyms. Map physical positions on a US keyboard.
+KEYS = {ord(c): i for i, c in enumerate('abcdefghijklmnopqrstuvwxyz', 4)}
+KEYS.update({ord(c): i for i, c in enumerate('ABCDEFGHIJKLMNOPQRSTUVWXYZ', 4)})
+for row in ('1234567890', '!@#$%^&*()'):
+    KEYS.update({ord(c): i for i, c in enumerate(row, 30)})
+for row in (" -=[]\\#;'`,./", ' _+{}|~:"`<>?'):
+    KEYS.update({ord(c): i for i, c in enumerate(row, 44) if i not in (50, 53)})
+KEYS.update({96: 53, 126: 53, 0xff0d: 40, 0xff1b: 41, 0xff08: 42,
+             0xff09: 43, 0xfe20: 43, 0xffe5: 57, 0xff61: 70, 0xff14: 71,
+             0xff13: 72, 0xff63: 73, 0xff50: 74, 0xff55: 75, 0xffff: 76,
+             0xff57: 77, 0xff56: 78, 0xff53: 79, 0xff51: 80, 0xff54: 81,
+             0xff52: 82, 0xff7f: 83, 0xff8d: 88, 0xffb0: 98, 0xffae: 99,
+             0xffe7: 227, 0xffe8: 231, 0xfe03: 230})
+KEYS.update({0xffbe + i: 58 + i for i in range(12)})
+KEYS.update({0xffb1 + i: 89 + i for i in range(9)})
+KEYS.update({sym: 224 + i for i, sym in enumerate(
+    (0xffe3, 0xffe1, 0xffe9, 0xffeb, 0xffe4, 0xffe2, 0xffea, 0xffec))})
+
+
+class HidInput:
+    # Only one viewer controls the Host at a time.
+    control = threading.Lock()
+
+    def __init__(self):
+        self.owner = False
+        self.keys = []
+        self.position = (0, 0)
+
+    def send(self, index, report):
+        if not os.path.exists('/run/atk-kvm-hid/ready'):
+            return
+        if not self.owner:
+            self.owner = self.control.acquire(False)
+            if not self.owner:
+                return
+        try:
+            fd = os.open('/dev/hidg%d' % index, os.O_WRONLY | os.O_NONBLOCK)
+            try:
+                if select.select([], [fd], [], 0.05)[1]:
+                    os.write(fd, report)
+            finally:
+                os.close(fd)
+        except OSError:
+            # USB disconnect must not terminate video.
+            pass
+
+    def key(self, down, sym):
+        code = KEYS.get(sym)
+        if code is None:
+            return
+        if down and code not in self.keys:
+            self.keys.append(code)
+        elif not down and code in self.keys:
+            self.keys.remove(code)
+        mods = sum(1 << (k - 224) for k in self.keys if k >= 224)
+        keys = bytes(k for k in self.keys if k < 224)
+        self.send(0, bytes((mods, 0)) + keys[:6].ljust(6, b'\0'))
+        if not self.owner:
+            self.keys.clear()
+
+    def pointer(self, mask, x, y, w, h):
+        self.position = tuple(min(v * 32767 // max(size - 1, 1), 32767)
+                              for v, size in ((x, w), (y, h)))
+        buttons = (mask & 1) | ((mask & 2) << 1) | ((mask & 4) >> 1)
+        wheel = bool(mask & 8) - bool(mask & 16)
+        self.send(1, struct.pack('<BHHb', buttons, *self.position, wheel))
+
+    def close(self):
+        if self.owner:
+            try:
+                self.send(0, bytes(8))
+                self.send(1, struct.pack('<BHHb', 0, *self.position, 0))
+            finally:
+                self.control.release()
+
+
+def session(conn, hid):
     def receive(fmt):
         size = struct.calcsize(fmt)
         data = stream.read(size)
@@ -363,9 +439,9 @@ def session(conn):
                                  + rgb32(part, depth, shifts))
                     time.sleep(0.003)
             elif kind == 4:
-                receive('7x')
+                hid.key(*receive('>B2xI'))
             elif kind == 5:
-                receive('5x')
+                hid.pointer(*receive('>BHH'), w, h)
             elif kind == 6:
                 length, = receive('>3xI')
                 if length > 65536:
@@ -379,14 +455,16 @@ def kvm():
     slots = threading.BoundedSemaphore(2)
 
     def serve_client(conn):
+        hid = HidInput()
         with venc.lock:
             venc.users += 1
         try:
             with conn:
-                session(conn)
+                session(conn, hid)
         except (OSError, EOFError, struct.error):
             pass
         finally:
+            hid.close()
             with venc.lock:
                 venc.users -= 1
                 if not venc.users:

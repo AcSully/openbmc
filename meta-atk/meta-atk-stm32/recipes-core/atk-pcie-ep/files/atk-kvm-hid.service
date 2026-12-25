@@ -1,0 +1,15 @@
+[Unit]
+Description=ATK USB keyboard and absolute pointer
+Requires=sys-kernel-config.mount
+After=sys-kernel-config.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/atk-kvm-hid
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=10
+RuntimeDirectory=atk-kvm-hid
+
+[Install]
+WantedBy=multi-user.target

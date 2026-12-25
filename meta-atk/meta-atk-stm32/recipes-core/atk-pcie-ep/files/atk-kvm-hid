@@ -1,0 +1,56 @@
+#!/usr/bin/python3
+"""Bind a dedicated USB2 gadget to the STM32 Type-C controller."""
+import os
+from pathlib import Path
+
+keyboard = bytes.fromhex("""
+05 01 09 06 a1 01 05 07 19 e0 29 e7 15 00 25 01 75 01 95 08 81 02
+95 01 75 08 81 01 95 05 75 01 05 08 19 01 29 05 91 02 95 01 75 03 91 01
+95 06 75 08 15 00 25 65 05 07 19 00 29 65 81 00 c0
+""")
+pointer = bytes.fromhex("""
+05 01 09 02 a1 01 09 01 a1 00 05 09 19 01 29 03 15 00 25 01
+95 03 75 01 81 02 95 01 75 05 81 01 05 01 09 30 09 31 15 00
+26 ff 7f 75 10 95 02 81 02 09 38 15 81 25 7f 75 08 95 01 81 06 c0 c0
+""")
+
+controllers = os.listdir('/sys/class/udc')
+if len(controllers) != 1:
+    raise SystemExit('Waiting for a single USB device controller')
+udc = controllers[0]
+root = Path('/sys/kernel/config/usb_gadget')
+g = root / 'atk-kvm'
+if any(p != g for p in root.iterdir()):
+    raise SystemExit('Another gadget owns the USB configuration')
+g.mkdir(exist_ok=True)
+if not (g / 'UDC').read_text().strip():
+    for name in ('keyboard', 'pointer'):
+        (g / 'configs/c.1' / name).unlink(missing_ok=True)
+    for name in ('keyboard', 'pointer'):
+        fn = g / 'functions' / ('hid.' + name)
+        if fn.exists():
+            fn.rmdir()
+    if list(Path('/dev').glob('hidg*')):
+        raise SystemExit('HID nodes already allocated')
+    # Linux Foundation multifunction composite gadget ID for development.
+    (g / 'idVendor').write_text('0x1d6b')
+    (g / 'idProduct').write_text('0x0104')
+    strings = g / 'strings/0x409'
+    strings.mkdir(exist_ok=True)
+    (strings / 'manufacturer').write_text('ATK')
+    (strings / 'product').write_text('STM32MP257 KVM')
+    config = g / 'configs/c.1'
+    config.mkdir(exist_ok=True)
+    for name, desc, boot, length in [('keyboard', keyboard, 1, 8),
+                                     ('pointer', pointer, 0, 6)]:
+        fn = g / 'functions' / ('hid.' + name)
+        fn.mkdir()
+        (fn / 'protocol').write_text(str(boot))
+        (fn / 'subclass').write_text(str(boot))
+        (fn / 'report_length').write_text(str(length))
+        (fn / 'report_desc').write_bytes(desc)
+        (config / name).symlink_to(fn)
+    (g / 'UDC').write_text(udc)
+if (g / 'UDC').read_text().strip() != udc:
+    raise SystemExit('Unexpected USB controller')
+Path('/run/atk-kvm-hid/ready').touch()

@@ -1,5 +1,5 @@
 [Unit]
-Description=ATK read-only PCIe display for OpenBMC KVM
+Description=ATK PCIe display and USB input for OpenBMC KVM
 After=atk-pcie-ep.service
 Conflicts=obmc-ikvm.service
 
