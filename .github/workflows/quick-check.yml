@@ -1,0 +1,66 @@
+name: ATK Quick Checks
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/**'
+      - '.github/scripts/**'
+      - 'meta-atk/**'
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/**'
+      - '.github/scripts/**'
+      - 'meta-atk/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atk-quick-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quick-check:
+    name: Patch and BitBake metadata checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out OpenBMC and ATK sources
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check patch whitespace
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            git fetch --no-tags --depth=1 origin "${PR_BASE_SHA}"
+            git diff --check "${PR_BASE_SHA}" "${GITHUB_SHA}"
+          elif [[ "${EVENT_NAME}" == "push" && "${EVENT_BEFORE}" != 0000000000000000000000000000000000000000 ]]; then
+            git fetch --no-tags --depth=1 origin "${EVENT_BEFORE}"
+            git diff --check "${EVENT_BEFORE}" "${GITHUB_SHA}"
+          else
+            git fetch --no-tags --depth=2 origin "${GITHUB_SHA}"
+            git diff --check HEAD^ HEAD
+          fi
+
+      - name: Parse QEMU and ATK BitBake metadata
+        shell: bash
+        run: |
+          set -eo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes chrpath diffstat ipmitool
+          export CI_YOCTO_CACHE_ROOT="${RUNNER_TEMP}/openbmc-yocto"
+          source .github/scripts/configure-qemu-ci.sh
+          bitbake -p
