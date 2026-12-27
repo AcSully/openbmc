@@ -46,13 +46,11 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Restore Yocto downloads and sstate cache
+      - name: Restore Yocto downloads
         id: yocto-cache
         uses: actions/cache/restore@v5
         with:
-          path: |
-            ~/.cache/openbmc-yocto/downloads
-            ~/.cache/openbmc-yocto/sstate
+          path: ~/.cache/openbmc-yocto/downloads
           key: yocto-${{ runner.os }}-atk-stm32mp257d-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             yocto-${{ runner.os }}-atk-stm32mp257d-
@@ -108,14 +106,12 @@ jobs:
           python3 "${GITHUB_WORKSPACE}/.github/scripts/package-atk.py" \
             "${deploy_dir}" "${RUNNER_TEMP}/atk-deploy"
 
-      - name: Save Yocto downloads and sstate cache
+      - name: Save Yocto downloads
         if: always() && steps.yocto-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v5
         with:
-          path: |
-            ~/.cache/openbmc-yocto/downloads
-            ~/.cache/openbmc-yocto/sstate
+          path: ~/.cache/openbmc-yocto/downloads
           key: ${{ steps.yocto-cache.outputs.cache-primary-key }}
 
       - name: Publish sstate cache to VPS

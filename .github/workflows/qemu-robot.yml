@@ -62,13 +62,11 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Restore Yocto downloads and sstate cache
+      - name: Restore Yocto downloads
         id: yocto-cache
         uses: actions/cache/restore@v5
         with:
-          path: |
-            ~/.cache/openbmc-yocto/downloads
-            ~/.cache/openbmc-yocto/sstate
+          path: ~/.cache/openbmc-yocto/downloads
           key: yocto-${{ runner.os }}-qemuarm64-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             yocto-${{ runner.os }}-qemuarm64-
@@ -91,14 +89,12 @@ jobs:
 
           bitbake obmc-phosphor-image
 
-      - name: Save Yocto downloads and sstate cache
+      - name: Save Yocto downloads
         if: always() && steps.yocto-cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v5
         with:
-          path: |
-            ~/.cache/openbmc-yocto/downloads
-            ~/.cache/openbmc-yocto/sstate
+          path: ~/.cache/openbmc-yocto/downloads
           key: ${{ steps.yocto-cache.outputs.cache-primary-key }}
 
       - name: Publish sstate cache to VPS
@@ -146,15 +142,15 @@ jobs:
 
           robot \
             --outputdir "${RUNNER_TEMP}/robot-results" \
-            --argumentfile openbmc-test-automation/test_lists/QEMU_CI \
+            --argumentfile "${GITHUB_WORKSPACE}/openbmc-test-automation/test_lists/QEMU_CI" \
             --variable OPENBMC_HOST:127.0.0.1 \
             --variable OPENBMC_USERNAME:root \
             --variable OPENBMC_PASSWORD:0penBmc \
             --variable SSH_PORT:2222 \
             --variable HTTPS_PORT:8443 \
             --variable IPMI_PORT:16230 \
-            openbmc-test-automation/redfish/ \
-            openbmc-test-automation/ipmi/
+            "${GITHUB_WORKSPACE}/openbmc-test-automation/redfish/" \
+            "${GITHUB_WORKSPACE}/openbmc-test-automation/ipmi/"
 
       - name: Upload Robot and QEMU logs
         if: always()
