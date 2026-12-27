@@ -72,14 +72,20 @@ jobs:
           key: yocto-${{ runner.os }}-qemuarm64-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             yocto-${{ runner.os }}-qemuarm64-
+            yocto-${{ runner.os }}-atk-stm32mp257d-
 
       - name: Build QEMU image
         shell: bash
+        env:
+          YOCTO_VPS_SSH_KEY: ${{ github.event_name != 'pull_request' && secrets.YOCTO_VPS_SSH_KEY || '' }}
+          YOCTO_VPS_KNOWN_HOSTS: ${{ github.event_name != 'pull_request' && secrets.YOCTO_VPS_KNOWN_HOSTS || '' }}
         run: |
           # oe-init-build-env reads unset variables while setting up the shell.
           set -eo pipefail
           sudo apt-get update
-          sudo apt-get install --yes chrpath diffstat ipmitool
+          sudo apt-get install --yes chrpath diffstat ipmitool rsync
+
+          source .github/scripts/start-vps-sstate-tunnel.sh
 
           source .github/scripts/configure-qemu-ci.sh
 
@@ -95,14 +101,25 @@ jobs:
             ~/.cache/openbmc-yocto/sstate
           key: ${{ steps.yocto-cache.outputs.cache-primary-key }}
 
+      - name: Publish sstate cache to VPS
+        if: always() && github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          YOCTO_VPS_SSH_KEY: ${{ secrets.YOCTO_VPS_SSH_KEY }}
+          YOCTO_VPS_KNOWN_HOSTS: ${{ secrets.YOCTO_VPS_KNOWN_HOSTS }}
+        run: bash .github/scripts/publish-vps-sstate.sh
+
       - name: Install Robot Framework dependencies
         run: python -m pip install -r openbmc-test-automation/requirements.txt
 
       - name: Boot QEMU and run Robot smoke tests
         shell: bash
         run: |
-          set -euo pipefail
+          # The OpenBMC setup script expands unset shell variables. Enable
+          # nounset after the environment has been initialized.
+          set -eo pipefail
           source ./setup qemuarm64 build-qemuarm64
+          set -u
 
           mkdir -p "${RUNNER_TEMP}/robot-results"
           setsid runqemu qemuarm64 slirp nographic \

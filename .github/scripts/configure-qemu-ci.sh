@@ -38,6 +38,11 @@ QB_MEM = "-m 1024"
 QB_SLIRP_OPT = "-netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:8443-:443,hostfwd=udp:127.0.0.1:16230-:623"
 EOF
 
+if [ -n "${CI_YOCTO_SSTATE_MIRROR_URL:-}" ]; then
+    printf 'SSTATE_MIRRORS = "file://.* %s/PATH;downloadfilename=PATH"\n' \
+        "${CI_YOCTO_SSTATE_MIRROR_URL}" >> conf/local.conf
+fi
+
 if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
     sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 fi

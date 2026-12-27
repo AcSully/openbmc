@@ -56,15 +56,21 @@ jobs:
           key: yocto-${{ runner.os }}-atk-stm32mp257d-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             yocto-${{ runner.os }}-atk-stm32mp257d-
+            yocto-${{ runner.os }}-qemuarm64-
 
       - name: Build image
         shell: bash
+        env:
+          YOCTO_VPS_SSH_KEY: ${{ secrets.YOCTO_VPS_SSH_KEY }}
+          YOCTO_VPS_KNOWN_HOSTS: ${{ secrets.YOCTO_VPS_KNOWN_HOSTS }}
         run: |
           # The Yocto setup script intentionally reads unset shell variables.
           set -eo pipefail
 
           sudo apt-get update
-          sudo apt-get install --yes chrpath diffstat
+          sudo apt-get install --yes chrpath diffstat rsync
+
+          source .github/scripts/start-vps-sstate-tunnel.sh
 
           source ./setup atk-stm32mp257d
 
@@ -84,6 +90,11 @@ jobs:
           DL_DIR = "${cache_root}/downloads"
           SSTATE_DIR = "${cache_root}/sstate"
           EOF
+
+          if [[ -n "${CI_YOCTO_SSTATE_MIRROR_URL:-}" ]]; then
+            printf 'SSTATE_MIRRORS = "file://.* %s/PATH;downloadfilename=PATH"\n' \
+              "${CI_YOCTO_SSTATE_MIRROR_URL}" >> conf/local.conf
+          fi
 
           # BitBake needs unprivileged user namespaces. Relax Ubuntu's
           # AppArmor restriction only for this ephemeral hosted runner.
@@ -106,6 +117,14 @@ jobs:
             ~/.cache/openbmc-yocto/downloads
             ~/.cache/openbmc-yocto/sstate
           key: ${{ steps.yocto-cache.outputs.cache-primary-key }}
+
+      - name: Publish sstate cache to VPS
+        if: always()
+        continue-on-error: true
+        env:
+          YOCTO_VPS_SSH_KEY: ${{ secrets.YOCTO_VPS_SSH_KEY }}
+          YOCTO_VPS_KNOWN_HOSTS: ${{ secrets.YOCTO_VPS_KNOWN_HOSTS }}
+        run: bash .github/scripts/publish-vps-sstate.sh
 
       - name: Upload deploy artifacts
         uses: actions/upload-artifact@v6
