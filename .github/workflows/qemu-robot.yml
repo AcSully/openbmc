@@ -52,8 +52,8 @@ jobs:
       - name: Check out OpenBMC test automation
         uses: actions/checkout@v6
         with:
-          repository: openbmc/openbmc-test-automation
-          ref: af573e09cd710091e52755da160e5674b71c14c3
+          repository: AcSully/openbmc-test-automation
+          ref: 739f5e39a8464ea8b1221cb36353723f54210bea
           path: openbmc-test-automation
           persist-credentials: false
 
